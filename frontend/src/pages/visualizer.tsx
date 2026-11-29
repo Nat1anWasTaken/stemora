@@ -10,13 +10,10 @@ import { useWakeLock } from "@/hooks/use-wake-lock"
 import type { SongDetail } from "@/lib/api"
 import { useSong } from "@/lib/queries"
 import { cn } from "@/lib/utils"
-import { transposeChord } from "@/player/analysis"
 import { getPosition, usePlayer } from "@/player/store"
-import { heardSemitones } from "@/player/transpose"
 import { useSections } from "@/player/ui/beats"
 import { usePlayerEnvironment } from "@/player/ui/player"
 import { SeekBar, Transport } from "@/player/ui/transport"
-import { usePlayheadTempo, formatBpm } from "@/player/ui/use-playhead-tempo"
 import { useSheetDrag } from "@/player/ui/use-sheet-drag"
 import { openSong } from "@/player/up-next"
 import { VisualizerCanvas } from "@/player/visualizer/canvas"
@@ -102,62 +99,6 @@ function useTimeline(): Timeline {
   const duration = usePlayer((s) => s.duration)
   const sections = useSections()
   return useMemo(() => buildTimeline({ grid, chords: chords ?? [], sections, peaks, duration }), [grid, chords, sections, peaks, duration])
-}
-
-type HudInfo = { chord: string | null; next: string | null; section: string | null; kind: string | null; bar: string | null }
-
-/**
- * The words that go with the Orb: the chord heard now and the next one, the part of the song and the bar in it. On
- * portrait screens it moves up while the controls show, so it never sits under the seek bar.
- */
-function OrbHud({ timeline, raised }: { timeline: Timeline; raised: boolean }) {
-  const [info, setInfo] = useState<HudInfo>({ chord: null, next: null, section: null, kind: null, bar: null })
-  const key = usePlayer((s) => s.analysis?.key ?? null)
-  const semitones = usePlayer((s) => heardSemitones(s.semitones, s.keyEnabled))
-  const speed = usePlayer((s) => s.speed)
-  const tempo = usePlayheadTempo()
-  useEffect(() => {
-    let raf = 0
-    let last = ""
-    const tick = () => {
-      raf = requestAnimationFrame(tick)
-      const st = usePlayer.getState()
-      const m = timeline.at(getPosition() + 0.03, heardSemitones(st.semitones, st.keyEnabled))
-      const next: HudInfo = {
-        chord: m.chord,
-        next: m.nextChord,
-        section: m.section?.name ?? null,
-        kind: m.section?.kind ?? null,
-        bar: m.barsInSection > 0 && m.barInSection > 0 ? `${m.barInSection}/${m.barsInSection}` : null,
-      }
-      const k = JSON.stringify(next)
-      if (k !== last) {
-        last = k
-        setInfo(next)
-      }
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [timeline])
-  const heardKey = key ? transposeChord(key, semitones) : null
-  const facts = [heardKey && `Key ${heardKey}`, tempo.bpm !== null && `${formatBpm(Math.round(tempo.bpm * speed))} BPM`].filter(Boolean).join(" · ")
-
-  return (
-    <div aria-live="off" className={cn("pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-6 text-center landscape:inset-x-auto landscape:top-1/2 landscape:bottom-auto landscape:left-8 landscape:-translate-y-1/2 landscape:items-start landscape:text-left", raised ? "bottom-1/4" : "bottom-1/6")}>
-      {info.section && (
-        <p data-section={info.kind ?? undefined} className="flex items-center gap-2 text-sm font-medium tracking-widest text-muted-foreground uppercase">
-          <span aria-hidden className="size-2 rounded-full bg-section" />
-          {info.section}
-          {info.bar && <span className="tabular-nums">· bar {info.bar}</span>}
-        </p>
-      )}
-      <p key={info.chord ?? "none"} className="animate-in font-heading text-7xl leading-none font-semibold duration-300 fade-in zoom-in-95 md:text-8xl">
-        {info.chord ?? <span className="text-muted-foreground">·</span>}
-      </p>
-      <p className="h-7 text-xl text-muted-foreground">{info.next && <>then <span className="font-semibold text-foreground">{info.next}</span></>}</p>
-      {facts && <p className="text-sm text-muted-foreground tabular-nums">{facts}</p>}
-    </div>
-  )
 }
 
 export function VisualizerPage() {
@@ -249,7 +190,6 @@ function Visualizer({ detail }: { detail: SongDetail }) {
       <div ref={stage} className="no-gestures absolute inset-0" onClick={toggle}>
         <VisualizerCanvas scene={scene} timeline={timeline} hits={hits} reducedMotion={reducedMotion} />
       </div>
-      {scene === "orb" && <OrbHud timeline={timeline} raised={shown} />}
 
       <header className={cn("absolute inset-x-0 top-0 viz-fade-top pt-safe pr-safe pl-safe", fade)}>
         <div className="flex items-center gap-2 px-3 pt-2 pb-6 md:px-6">

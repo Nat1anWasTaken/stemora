@@ -11,6 +11,8 @@ export type Frame = {
   dt: number
   width: number
   height: number
+  /** Device pixels per CSS pixel the canvas draws at (capped), for crisp hairlines. */
+  pixelRatio: number
   playing: boolean
   moment: Moment
   levels: Levels

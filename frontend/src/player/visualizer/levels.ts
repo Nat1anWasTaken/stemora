@@ -2,6 +2,8 @@ import type { StemName } from "@/lib/api"
 import { STEM_NAMES } from "@/player/mixer"
 
 export const SPECTRUM_BINS = 64
+/** Points of the per-stem waveform kept for drawing (a closed trace round a circle). */
+export const WAVE_POINTS = 256
 
 /** One stem's sound this frame, every value 0..1 and smoothed (fast attack, slower release). */
 export type StemLevel = {
@@ -12,6 +14,8 @@ export type StemLevel = {
   high: number
   /** Log-spaced magnitude bins from ~30 Hz to ~16 kHz. */
   spectrum: Float32Array
+  /** The last few tens of milliseconds of the waveform (-1..1), box-filtered to WAVE_POINTS and closed end to start. */
+  waveform: Float32Array
 }
 export type Levels = Record<StemName, StemLevel>
 
@@ -20,7 +24,7 @@ const MAX_HZ = 16000
 const DB_FLOOR = -95
 const DB_CEIL = -25
 
-const emptyLevel = (): StemLevel => ({ level: 0, low: 0, mid: 0, high: 0, spectrum: new Float32Array(SPECTRUM_BINS) })
+const emptyLevel = (): StemLevel => ({ level: 0, low: 0, mid: 0, high: 0, spectrum: new Float32Array(SPECTRUM_BINS), waveform: new Float32Array(WAVE_POINTS) })
 export const emptyLevels = (): Levels => Object.fromEntries(STEM_NAMES.map((n) => [n, emptyLevel()])) as Levels
 
 /** FFT bin ranges of each log-spaced display bin, for one analyser size and sample rate. */
@@ -35,6 +39,41 @@ export function logBins(fftSize: number, sampleRate: number, bins = SPECTRUM_BIN
     out.push([from, Math.min(top, Math.max(from, Math.ceil(hi / hzPerBin) - 1))])
   }
   return out
+}
+
+/**
+ * Reduces `src` to `out.length` points by averaging each slice (a box filter, so the trace stays smooth), then blends
+ * the last eighth into the first value so the trace closes without a step when drawn round a circle.
+ */
+export function downsampleWave(src: ArrayLike<number>, out: Float32Array): Float32Array {
+  const n = out.length
+  if (n === 0) return out
+  if (src.length === 0) return out.fill(0)
+  const per = src.length / n
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * per)
+    const b = Math.max(a + 1, Math.floor((i + 1) * per))
+    let s = 0
+    for (let j = a; j < b && j < src.length; j++) s += src[j]
+    out[i] = s / (Math.min(b, src.length) - a)
+  }
+  const tail = Math.max(1, Math.floor(n / 8))
+  for (let k = 0; k < tail; k++) {
+    const i = n - tail + k
+    const f = (k + 1) / tail
+    out[i] = out[i] * (1 - f) + out[0] * f
+  }
+  return out
+}
+
+/**
+ * Where an oscilloscope would start drawing: the first rising zero crossing in the first half of the buffer (0 when
+ * there is none), so a steady tone draws the same shape every frame instead of sliding.
+ */
+export function triggerIndex(wave: ArrayLike<number>): number {
+  const half = wave.length >> 1
+  for (let i = 1; i < half; i++) if (wave[i - 1] < 0 && wave[i] >= 0) return i
+  return 0
 }
 
 const toUnit = (db: number) => (db <= DB_FLOOR ? 0 : db >= DB_CEIL ? 1 : (db - DB_FLOOR) / (DB_CEIL - DB_FLOOR))
@@ -60,6 +99,7 @@ export class LevelMeter {
         l.level = follow(l.level, v * 0.8, 0.5, 0.1)
         l.low = l.mid = l.high = l.level
         for (let b = 0; b < SPECTRUM_BINS; b++) l.spectrum[b] = follow(l.spectrum[b], v * (0.6 + 0.4 * Math.sin(b * 0.35)) * (1 - b / SPECTRUM_BINS / 2), 0.4, 0.08)
+        for (let i = 0; i < WAVE_POINTS; i++) l.waveform[i] = v * 0.5 * Math.sin((i / WAVE_POINTS) * Math.PI * 6)
       }
       return
     }
@@ -94,6 +134,8 @@ export class LevelMeter {
       l.high = follow(l.high, band(48, 64), 0.7, 0.18)
       l.level = follow(l.level, Math.min(1, rms * 3.2), 0.5, 0.08)
       for (let b = 0; b < SPECTRUM_BINS; b++) l.spectrum[b] = follow(l.spectrum[b], this.raw[b], 0.55, 0.1)
+      const from = triggerIndex(this.wave)
+      downsampleWave(this.wave.subarray(from, from + (this.wave.length >> 1)), l.waveform)
     }
   }
 
@@ -102,6 +144,7 @@ export class LevelMeter {
       const l = this.levels[n]
       l.level = l.low = l.mid = l.high = 0
       l.spectrum.fill(0)
+      l.waveform.fill(0)
     }
   }
 }

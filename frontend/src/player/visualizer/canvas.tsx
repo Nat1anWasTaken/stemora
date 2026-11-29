@@ -35,9 +35,10 @@ export function VisualizerCanvas({ scene, timeline, hits, reducedMotion }: { sce
     if (!canvas || !ctx) return
     let width = 0
     let height = 0
+    let dpr = 1
     const resize = () => {
       const box = canvas.getBoundingClientRect()
-      const dpr = Math.min(MAX_DPR, window.devicePixelRatio || 1)
+      dpr = Math.min(MAX_DPR, window.devicePixelRatio || 1)
       width = box.width
       height = box.height
       canvas.width = Math.max(1, Math.round(width * dpr))
@@ -91,6 +92,7 @@ export function VisualizerCanvas({ scene, timeline, hits, reducedMotion }: { sce
         dt,
         width,
         height,
+        pixelRatio: dpr,
         playing: st.playing,
         moment: tl.at(t, semitones),
         levels: meter.levels,
