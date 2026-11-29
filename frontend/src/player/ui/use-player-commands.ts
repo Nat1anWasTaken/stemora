@@ -26,6 +26,8 @@ export type PlayerCommandOptions = {
   /** Line break before the bar at the playhead in the drum notation. */
   toggleBreak: () => void
   close: () => void
+  /** Opens the full-screen visualizer for this song. */
+  openVisualizer: () => void
   /** The song's "More options" menu, offered in the palette too. */
   menu: MenuEntry[]
 }
@@ -35,7 +37,7 @@ const player = () => usePlayer.getState()
 
 /**
  * The player's keyboard shortcuts and palette commands. Space play/pause, Left/Right skip 10 s (Shift: 30 s), Home
- * restart, L cycle loop, 1-4 pick a stem, M / S mute / solo it, V Tempo/Practice (desktop), C chords/drums and B line
+ * restart, L cycle loop, I visualizer, 1-4 pick a stem, M / S mute / solo it, V Tempo/Practice (desktop), C chords/drums and B line
  * break (practice). The tempo editor adds its own (tempo-editor.tsx).
  */
 export function usePlayerCommands(o: PlayerCommandOptions) {
@@ -71,6 +73,7 @@ export function usePlayerCommands(o: PlayerCommandOptions) {
     ...(o.desktop
       ? [{ id: "view.toggle", title: o.view === "tempo" ? "Switch to Practice" : "Switch to Tempo", group: "View", keywords: ["tempo", "practice", "view"], shortcut: "V", run: o.toggleView }]
       : (["mixer", "tempo", "practice"] as const).filter((t) => t !== o.tab).map((t): Command => ({ id: `view.${t}`, title: `Show ${t}`, group: "View", run: () => o.setTab(t) }))),
+    { id: "view.visualizer", title: "Open visualizer", group: "View", keywords: ["visualizer", "visualiser", "orb", "lanes", "immersive", "lean back"], shortcut: "I", run: o.openVisualizer },
     ...(o.practice
       ? [{ id: "practice.cycle-chart", title: o.chart === "chords" ? "Show drums" : "Show chords", group: "Practice", keywords: ["chart", "chords", "drums", "notation"], shortcut: "C", run: o.cycleChart }]
       : []),

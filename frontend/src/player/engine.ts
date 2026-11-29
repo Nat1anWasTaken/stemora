@@ -35,7 +35,8 @@ const CLICK_EVERY = 25
  */
 const CLICK_AHEAD_HIDDEN = 1.5
 
-type StemNode = { name: StemName; buffer: AudioBuffer; gain: GainNode; source: AudioBufferSourceNode | null }
+/** `analyser` taps the stem after its gain (so mute, solo and volume show) for the visualizer. */
+type StemNode = { name: StemName; buffer: AudioBuffer; gain: GainNode; analyser: AnalyserNode; source: AudioBufferSourceNode | null }
 
 type AudioContextCtor = typeof AudioContext
 
@@ -89,6 +90,8 @@ export class StemEngine {
   private soundReady: Promise<void> | null = null
   private soundDone: () => boolean = () => false
   private metroGain: GainNode | null = null
+  /** Silent sink the analysers feed, so every browser keeps pulling audio through them. */
+  private tapSink: GainNode | null = null
   /**
    * Set when a hidden page's timers fell behind the clicks already planned. Some runtimes (Safari on iOS) keep the
    * audio clock running in the background (see keepAlive) but freeze or heavily throttle page timers, which would make
@@ -114,6 +117,10 @@ export class StemEngine {
   get buffers() {
     return this.stems.map((s) => ({ name: s.name, buffer: s.buffer }))
   }
+  /** Per-stem analysers (post mixer), for drawing what is heard. */
+  get analysers() {
+    return this.stems.map((s) => ({ name: s.name, node: s.analyser }))
+  }
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -123,6 +130,9 @@ export class StemEngine {
       this.metroGain = this.ctx.createGain()
       this.metroGain.gain.value = 0.5
       this.metroGain.connect(this.master)
+      this.tapSink = this.ctx.createGain()
+      this.tapSink.gain.value = 0
+      this.tapSink.connect(this.master)
       document.addEventListener("visibilitychange", this.onVisibility)
     }
     return this.ctx
@@ -201,11 +211,19 @@ export class StemEngine {
         return b
       }),
     )
-    this.stems.forEach((s) => s.gain.disconnect())
+    this.stems.forEach((s) => {
+      s.gain.disconnect()
+      s.analyser.disconnect()
+    })
     this.stems = sources.map((s, i) => {
       const gain = ctx.createGain()
       gain.connect(this.master!)
-      return { name: s.name, buffer: buffers[i], gain, source: null }
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 2048
+      analyser.smoothingTimeConstant = 0.6
+      gain.connect(analyser)
+      analyser.connect(this.tapSink!)
+      return { name: s.name, buffer: buffers[i], gain, analyser, source: null }
     })
     this.duration = Math.max(...buffers.map((b) => b.duration))
     this.applyGains(true)
@@ -558,7 +576,11 @@ export class StemEngine {
     // The context is shared with the next song's engine: disconnect this one's nodes instead of closing it.
     for (const n of this.stretches) n.disconnect()
     this.stretches = []
-    for (const st of this.stems) st.gain.disconnect()
+    for (const st of this.stems) {
+      st.gain.disconnect()
+      st.analyser.disconnect()
+    }
+    this.tapSink?.disconnect()
     this.metroGain?.disconnect()
     this.master?.disconnect()
     this.ctx = null

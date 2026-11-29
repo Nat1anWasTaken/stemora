@@ -28,6 +28,8 @@ export type LoadOptions = { settings?: PlaybackSettings; scope?: SettingsScope; 
 export const getPosition = () => engine?.position ?? 0
 /** Decoded stems, for drawing the real waveform (empty until loaded). */
 export const getBuffers = () => engine?.buffers ?? []
+/** Per-stem analysers after the mixer, for the visualizer (empty until loaded). */
+export const getAnalysers = () => engine?.analysers ?? []
 
 /** Undo and redo stacks of the tempo map (committed states only). */
 let past: TempoMarker[][] = []

@@ -4,6 +4,7 @@ import { CloudDownload, Hash, Loader2, Lock, LockOpen, Metronome, Pause, Play, S
 import { Button } from "@/components/ui/button"
 import { useCommands } from "@/hooks/use-commands"
 import { useThemeColor } from "@/hooks/use-theme-color"
+import { useWakeLock } from "@/hooks/use-wake-lock"
 import { formatClock } from "@/lib/format"
 import { useSetlist } from "@/lib/queries"
 import { cn } from "@/lib/utils"
@@ -37,33 +38,6 @@ function useCountIn(): [boolean, (v: boolean) => void] {
       /* this visit only */
     }
   }]
-}
-
-/** Keeps the screen on while the stage view is open (re-taken when the page comes back; browsers drop it when hidden). */
-function useWakeLock() {
-  useEffect(() => {
-    let lock: { release: () => Promise<void> } | null = null
-    let live = true
-    const take = async () => {
-      try {
-        const nav = navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> } }
-        if (document.visibilityState === "visible" && nav.wakeLock) {
-          const l = await nav.wakeLock.request("screen")
-          if (live) lock = l
-          else void l.release()
-        }
-      } catch {
-        /* not allowed (battery saver, unsupported): the screen may sleep */
-      }
-    }
-    void take()
-    document.addEventListener("visibilitychange", take)
-    return () => {
-      live = false
-      document.removeEventListener("visibilitychange", take)
-      void lock?.release().catch(() => {})
-    }
-  }, [])
 }
 
 /** Press and hold to unlock, so a brushed screen never does it; a keyboard press counts at once. */
