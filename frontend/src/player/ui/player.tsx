@@ -77,7 +77,7 @@ export function Player({ detail }: { detail: SongDetail }) {
   const [addingTo, setAddingTo] = useState(false)
   const upcoming = useUpNext((s) => Math.max(0, s.items.length - s.index - 1))
   const select = useCallback((n: StemName) => setSelected(n), [])
-  const openVisualizer = useCallback(() => nav(`/songs/${song.id}/visualizer`), [nav, song.id])
+  const openVisualizer = useCallback(() => nav(`/songs/${song.id}/visualizer`, { state: { fromPlayer: song.id } }), [nav, song.id])
   const toggleView = useCallback(() => setView((v) => (v === "tempo" ? "practice" : "tempo")), [])
   const practice = desktop ? view === "practice" : tab === "practice"
   const [chart, setChartState] = useState<Chart>(loadChart)

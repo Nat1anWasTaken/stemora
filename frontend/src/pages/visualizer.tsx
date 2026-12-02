@@ -10,7 +10,7 @@ import { useWakeLock } from "@/hooks/use-wake-lock"
 import type { SongDetail } from "@/lib/api"
 import { useSong } from "@/lib/queries"
 import { cn } from "@/lib/utils"
-import { getPosition, usePlayer } from "@/player/store"
+import { getPosition, settingsOf, usePlayer } from "@/player/store"
 import { useSections } from "@/player/ui/beats"
 import { usePlayerEnvironment } from "@/player/ui/player"
 import { SeekBar, Transport } from "@/player/ui/transport"
@@ -43,7 +43,10 @@ function useScene(): [SceneId, (s: SceneId) => void] {
   }]
 }
 
-/** The overlay shows on any pointer movement, tap or focus, hides after a few idle seconds, and stays while paused. */
+/**
+ * The overlay shows on any pointer movement, tap or focus, hides after a few idle seconds, and stays while `pinned`
+ * (paused, a load error, or keyboard focus on one of its controls).
+ */
 function useAutoHide(pinned: boolean) {
   const [idle, setIdle] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -131,22 +134,41 @@ function Visualizer({ detail }: { detail: SongDetail }) {
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)")
   const playing = usePlayer((s) => s.playing)
   const status = usePlayer((s) => s.status)
+  const loadError = usePlayer((s) => s.error)
+  /** Keyboard focus is on a control in the overlay: keep it visible so no one operates an invisible control. */
+  const [focused, setFocused] = useState(false)
   const drums = usePlayer((s) => s.analysis?.drums ?? null)
   const sectionName = useCurrentSection()
   const [scene, setScene] = useScene()
   const timeline = useTimeline()
   const hits = useMemo(() => mergeHits(drums), [drums])
-  const { shown, poke, toggle } = useAutoHide(!playing)
+  const { shown, poke, toggle } = useAutoHide(!playing || focused || status === "error")
   const fullscreen = useFullscreen()
   const sheet = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   usePlayerEnvironment()
   useWakeLock()
 
+  // Back pops to the player only when the visualizer was opened from this song's player. After Up Next moved on (the
+  // entry was replaced, without that state) popping would land on the previous song's player and load it again, so the
+  // entry is replaced with the current song's player instead.
+  const openedFrom = (location.state as { fromPlayer?: string } | null)?.fromPlayer
   const close = useCallback(() => {
-    if (location.key !== "default") nav(-1)
+    if (openedFrom === song.id && location.key !== "default") nav(-1)
     else nav(`/songs/${song.id}`, { replace: true })
-  }, [location.key, nav, song.id])
+  }, [openedFrom, location.key, nav, song.id])
+  const retry = () => {
+    const st = usePlayer.getState()
+    void st.load(detail, { settings: settingsOf(st), scope: st.settingsScope ?? undefined, server: st.settingsServer })
+  }
+  const overlayFocus = {
+    onFocus: () => setFocused(true),
+    onBlur: (e: React.FocusEvent<HTMLElement>) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+      setFocused(false)
+      poke()
+    },
+  }
   useSheetDrag(sheet, stage, close, !desktop)
 
   // Opened from a link: load the song unless it is the one playing. Up Next moving on follows into the next song.
@@ -185,19 +207,23 @@ function Visualizer({ detail }: { detail: SongDetail }) {
       ref={sheet}
       className={cn("sheet-drag animate-sheet-in fixed inset-0 z-40 h-app overflow-hidden bg-visualizer", !shown && "cursor-none")}
       onPointerMove={(e) => e.pointerType === "mouse" && poke()}
-      onFocusCapture={poke}
     >
       <div ref={stage} className="no-gestures absolute inset-0" onClick={toggle}>
         <VisualizerCanvas scene={scene} timeline={timeline} hits={hits} reducedMotion={reducedMotion} />
       </div>
 
-      <header className={cn("absolute inset-x-0 top-0 viz-fade-top pt-safe pr-safe pl-safe", fade)}>
+      <header {...overlayFocus} className={cn("absolute inset-x-0 top-0 viz-fade-top pt-safe pr-safe pl-safe", fade)}>
         <div className="flex items-center gap-2 px-3 pt-2 pb-6 md:px-6">
           <Button variant="secondary" size="icon-lg" aria-label="Back to the player" onClick={close}><ChevronDown /></Button>
           <div className="flex min-w-0 flex-1 flex-col px-1">
             <h1 className="truncate text-lg leading-tight font-semibold">{song.title}</h1>
-            <p className="truncate text-sm text-muted-foreground">{status === "loading" ? "Loading stems…" : sectionName ?? "Visualizer"}</p>
+            {status === "error" ? (
+              <p role="alert" className="truncate text-sm text-destructive">{loadError ?? "The stems could not be loaded."}</p>
+            ) : (
+              <p className="truncate text-sm text-muted-foreground">{status === "loading" ? "Loading stems…" : sectionName ?? "Visualizer"}</p>
+            )}
           </div>
+          {status === "error" && <Button variant="secondary" size="sm" onClick={retry}>Try again</Button>}
           <Tabs value={scene} onValueChange={(v) => setScene(v as SceneId)}>
             <TabsList variant="pill" aria-label="Scene">
               <TabsTrigger value="orb" title="Orb (V)"><Circle />{desktop && SCENE_LABEL.orb}</TabsTrigger>
@@ -212,7 +238,7 @@ function Visualizer({ detail }: { detail: SongDetail }) {
         </div>
       </header>
 
-      <footer className={cn("absolute inset-x-0 bottom-0 viz-fade-bottom pr-safe pb-safe pl-safe", fade)}>
+      <footer {...overlayFocus} className={cn("absolute inset-x-0 bottom-0 viz-fade-bottom pr-safe pb-safe pl-safe", fade)}>
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pt-10 pb-4 md:px-6">
           <SeekBar />
           <Transport />

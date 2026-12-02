@@ -93,6 +93,8 @@ export function createOrbScene(): Scene {
       if (marks.length > 120) marks.shift()
       marks.push({ kind: hit.kind, born: now, life, angle })
     }
+    // Reduced motion also stops marks already under way.
+    if (calm) marks.length = 0
     punch *= Math.exp(-dt * 8)
     if (m.barIndex !== lastBar) {
       if (m.hasBeats && lastBar !== -2) barEcho = now
@@ -365,7 +367,9 @@ export function createOrbScene(): Scene {
     reset() {
       marks.length = 0
       punch = 0
+      voice = 0
       bass.fill(0)
+      for (const c of contour) c.fill(0)
     },
   }
 }

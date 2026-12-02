@@ -83,9 +83,10 @@ export function VisualizerCanvas({ scene, timeline, hits, reducedMotion }: { sce
       const semitones = heardSemitones(st.semitones, st.keyEnabled)
       const gains = Object.fromEntries(STEM_NAMES.map((n) => [n, effectiveGain(n, st.mixer)])) as Record<StemName, number>
       meter.update(getAnalysers(), (n) => (st.playing ? tl.stemAt(n, t) * gains[n] : 0))
+      // The cursor always advances (so unmuting fires nothing stale), but hits only show while the drums are heard.
       let frameHits: DrumHit[] = cursor.advance(t)
-      if (!st.playing) frameHits = []
-      else if (cursor.empty && gains.drums > 0) frameHits = onsets.detect(meter.levels.drums, now).map((kind) => ({ time: t, kind }))
+      if (!st.playing || gains.drums === 0) frameHits = []
+      else if (cursor.empty) frameHits = onsets.detect(meter.levels.drums, now).map((kind) => ({ time: t, kind }))
       const frame: Frame = {
         t,
         now,

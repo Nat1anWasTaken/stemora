@@ -48,7 +48,8 @@ export function createLanesScene(): Scene {
     const chordH = portrait ? 36 : 44
     const lanesTop = top + bandH + chordH + 8
     const lanesBottom = h - Math.max(48, h * 0.1)
-    const laneH = (lanesBottom - lanesTop) / LANES.length
+    // Never negative: a canvas too short for the lanes draws the bands above and skips them.
+    const laneH = Math.max(0, (lanesBottom - lanesTop) / LANES.length)
 
     // Section band.
     ctx.font = "600 11px Geist Variable, system-ui, sans-serif"
@@ -103,7 +104,7 @@ export function createLanesScene(): Scene {
     }
 
     // Lanes.
-    for (let li = 0; li < LANES.length; li++) {
+    for (let li = 0; laneH >= 24 && li < LANES.length; li++) {
       const name = LANES[li]
       const y0 = lanesTop + li * laneH
       const mid = y0 + laneH / 2
@@ -146,7 +147,7 @@ export function createLanesScene(): Scene {
     // The now line, pulsing on the beat.
     const pulse = m.hasBeats ? Math.exp(-m.beatPhase * 6) * (m.downbeat ? 1 : 0.5) : 0
     ctx.fillStyle = css(lighten(target, 0.1), 0.5 + 0.45 * pulse)
-    ctx.fillRect(nowX - 1 - pulse, top, 2 + pulse * 2, lanesBottom - top)
+    ctx.fillRect(nowX - 1 - pulse, top, 2 + pulse * 2, Math.max(0, lanesBottom - top))
   }
 
   return {
