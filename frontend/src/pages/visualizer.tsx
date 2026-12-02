@@ -51,6 +51,13 @@ function useAutoHide(pinned: boolean) {
   const [idle, setIdle] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pinnedRef = useRef(pinned)
+  // Becoming pinned (pause, error, focus) clears idle, so when it is released the controls get a full idle interval
+  // instead of vanishing at once. Adjusted during render, React's pattern for state that follows a prop.
+  const [wasPinned, setWasPinned] = useState(pinned)
+  if (pinned !== wasPinned) {
+    setWasPinned(pinned)
+    if (pinned) setIdle(false)
+  }
   const arm = useCallback(() => {
     if (timer.current) clearTimeout(timer.current)
     timer.current = pinnedRef.current ? null : setTimeout(() => setIdle(true), HIDE_AFTER)
