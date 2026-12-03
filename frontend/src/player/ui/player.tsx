@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useLocation, useNavigate } from "react-router"
-import { AudioWaveform, ChevronDown, Download, FileMusic, LayoutGrid, ListMusic, ListPlus, Loader2, MoreHorizontal, Pencil, SlidersVertical, Sparkles, Trash2 } from "lucide-react"
+import { AudioWaveform, ChevronDown, Download, FileMusic, LayoutGrid, ListMusic, ListPlus, Loader2, MoreHorizontal, Orbit, Pencil, SlidersVertical, Sparkles, Trash2 } from "lucide-react"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "sonner"
 import { ActionMenu, type MenuEntry } from "@/components/app/action-menu"
@@ -77,6 +77,7 @@ export function Player({ detail }: { detail: SongDetail }) {
   const [addingTo, setAddingTo] = useState(false)
   const upcoming = useUpNext((s) => Math.max(0, s.items.length - s.index - 1))
   const select = useCallback((n: StemName) => setSelected(n), [])
+  const openVisualizer = useCallback(() => nav(`/songs/${song.id}/visualizer`, { state: { fromPlayer: song.id } }), [nav, song.id])
   const toggleView = useCallback(() => setView((v) => (v === "tempo" ? "practice" : "tempo")), [])
   const practice = desktop ? view === "practice" : tab === "practice"
   const [chart, setChartState] = useState<Chart>(loadChart)
@@ -182,7 +183,7 @@ export function Player({ detail }: { detail: SongDetail }) {
     { key: "delete", label: "Delete song", icon: <Trash2 />, destructive: true, onSelect: () => setDeleting(true) },
   ]
 
-  usePlayerCommands({ selected, select, desktop, view, toggleView, tab, setTab, practice, chart, cycleChart, toggleBreak: toggleBreakAtPlayhead, close, menu: entries })
+  usePlayerCommands({ selected, select, desktop, view, toggleView, tab, setTab, practice, chart, cycleChart, toggleBreak: toggleBreakAtPlayhead, close, openVisualizer, menu: entries })
 
   // Loading/error state, floating over the bottom of the view until the stems are ready.
   const statusPanel = status === "loading" || status === "idle" ? (
@@ -214,16 +215,17 @@ export function Player({ detail }: { detail: SongDetail }) {
         <div className="flex justify-center pt-2 pb-1 md:hidden" aria-hidden>
           <div className="h-1 w-10 rounded-full bg-muted-foreground/40" />
         </div>
-        <header className="flex items-center gap-2 px-3 pt-2 pb-1 md:px-6">
+        <header className="flex items-center gap-1 px-3 pt-2 pb-1 md:gap-2 md:px-6">
           <Button variant="secondary" size="icon-lg" aria-label="Back to library" onClick={close}><ChevronDown className="md:rotate-90" /></Button>
           <div className="flex min-w-0 flex-1 flex-col px-1">
             <h1 className="truncate text-lg leading-tight font-semibold">{song.title}</h1>
             <div className="flex min-w-0 items-center gap-1">
-              <p className="shrink-0 text-sm text-muted-foreground">{song.duration_s ? formatClock(song.duration_s) : "Stems"}{isHighQuality(song.model) ? " · High quality" : ""}</p>
-              <span className="text-sm text-muted-foreground" aria-hidden>·</span>
+              <p className="min-w-0 truncate text-sm text-muted-foreground">{song.duration_s ? formatClock(song.duration_s) : "Stems"}{isHighQuality(song.model) ? " · High quality" : ""}</p>
+              <span className="shrink-0 text-sm text-muted-foreground" aria-hidden>·</span>
               <SettingsSourceMenu />
             </div>
           </div>
+          <Button variant="secondary" size="icon-lg" aria-label="Visualizer" title="Visualizer (I)" onClick={openVisualizer}><Orbit /></Button>
           <UpNextPanel
             trigger={
               <Button variant="secondary" size="icon-lg" className="relative" aria-label={upcoming > 0 ? `Up next: ${upcoming} songs` : "Up next"}>

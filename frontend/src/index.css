@@ -55,6 +55,9 @@
   /* song part colours; `section` follows the nearest [data-section] ancestor */
   --color-section: var(--section-color);
 
+  /* visualizer backdrop (the canvas paints from the same token) */
+  --color-visualizer: var(--visualizer-bg);
+
   /* drum notation sheet; light or dark on its own via [data-notation-theme] */
   --color-notation: var(--notation);
   --color-notation-foreground: var(--notation-foreground);
@@ -125,6 +128,8 @@
   --section-outro: oklch(0.74 0.06 235);
   --section-silence: var(--muted-foreground);
   --section-color: var(--muted-foreground);
+
+  --visualizer-bg: oklch(0.11 0.02 265);
 
   --notation: oklch(0.175 0.022 255 / 70%);
   --notation-foreground: var(--foreground);
@@ -252,6 +257,10 @@
   scrollbar-width: none;
   &::-webkit-scrollbar { display: none; }
 }
+/* Visualizer overlay edges: the controls sit on a fade, not a box, so the picture runs behind them */
+@utility viz-fade-top { background: linear-gradient(180deg, color-mix(in oklch, var(--visualizer-bg) 85%, transparent), transparent); }
+@utility viz-fade-bottom { background: linear-gradient(0deg, color-mix(in oklch, var(--visualizer-bg) 90%, transparent), transparent); }
+
 @utility glass {
   background: color-mix(in oklch, var(--card) 78%, transparent);
   backdrop-filter: blur(18px) saturate(140%);
