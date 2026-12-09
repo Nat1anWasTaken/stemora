@@ -5,7 +5,7 @@ import { toAlphaTex } from "@/player/drums/alphatex"
 import { quantize } from "@/player/drums/quantize"
 import {
   addSubdivision, buildGrid, cycleLevel, defaultMarkers, defaultPattern, detectedTempo, insertMarker, isLocked, markerClicks, MAX_SUBDIVISIONS,
-  moveMarker, normalizeMarkers, parseMarker, parseTimeSignature, patternFor, removeMarker, removeSubdivision, canDeleteMarker, isImplicitStart, markerNumber, visibleMarkerCount, setLevel, snapTime, storedPattern,
+  moveMarker, normalizeMarkers, parseMarker, parseTimeSignature, patternFor, removeMarker, removeSubdivision, canDeleteMarker, isSongStart, visibleMarkerCount, setLevel, snapTime, storedPattern,
   tempoAt, updateMarker, type ManualMarker, type TempoMarker,
 } from "@/player/tempo-map"
 
@@ -68,7 +68,6 @@ describe("snapping and ripple", () => {
     const r = insertMarker(map, manual(2.9, 120, 3, 4))!
     expect(r.index).toBe(2)
     expect(times(r.markers)).toEqual([0, 1, 3, 5, 9])
-    expect(insertMarker(map, auto(0))).toBeNull()
   })
 
   it("relocks the next marker to the grid before a removed one", () => {
@@ -77,28 +76,39 @@ describe("snapping and ripple", () => {
     expect(removeMarker(m, 0)).toBeNull()
   })
 
-  it("treats an auto marker at 0:00 as the song's default, not a marker", () => {
+  it("keeps the song's start out of the user's hands", () => {
     const fresh = defaultMarkers()
-    expect(isImplicitStart(fresh, 0)).toBe(true)
+    expect(isSongStart(0)).toBe(true)
     expect(visibleMarkerCount(fresh)).toBe(0)
     expect(canDeleteMarker(fresh, 0)).toBe(false)
+    expect(removeMarker(fresh, 0)).toBeNull()
+    expect(updateMarker(fresh, 0, manual(0, 100))).toBeNull()
+    expect(moveMarker(fresh, 0, 1)).toBeNull()
     const m = [auto(0), manual(1, 120), auto(3)]
     expect(visibleMarkerCount(m)).toBe(2)
-    expect(m.map((_, i) => markerNumber(m, i))).toEqual([0, 1, 2])
-    const started = [manual(0, 100), auto(2)]
-    expect(isImplicitStart(started, 0)).toBe(false)
-    expect(visibleMarkerCount(started)).toBe(2)
-    expect(markerNumber(started, 0)).toBe(1)
+    expect(m.map((_, i) => canDeleteMarker(m, i))).toEqual([false, true, true])
   })
 
-  it("puts a manual marker added at 0:00 in place of the implicit start, and deleting it hands the start back", () => {
+  it("puts a marker added at 0:00 just after the song's start, where it can be moved and deleted", () => {
     const m = [auto(0), auto(2)]
-    const r = insertMarker(m, manual(0.005, 90))!
-    expect(r.index).toBe(0)
-    expect(r.markers[0]).toEqual(manual(0, 90))
-    expect(times(r.markers)).toEqual([0, 2])
-    expect(canDeleteMarker(r.markers, 0)).toBe(true)
-    expect(removeMarker(r.markers, 0)).toEqual(m)
+    const r = insertMarker(m, manual(0, 90))!
+    expect(r.index).toBe(1)
+    expect(r.markers[0]).toEqual(auto(0))
+    expect(times(r.markers)).toEqual([0, 0.02, 2.02]) // the marker after it locks to its 0.667 s beat
+    expect(times(moveMarker(r.markers, 1, 0.5))).toEqual([0, 0.5, 2.5])
+    expect(times(removeMarker(r.markers, 1))).toEqual([0, 2.02])
+  })
+
+  it("moves a manual start from older maps off 0:00, keeping its bars", () => {
+    // One bar of 4/4 at 120 is 2 s; the marker locked 8 beats in stays put.
+    expect(normalizeMarkers([manual(0, 120), auto(4)])).toEqual([auto(0), manual(2, 120), auto(4)])
+    expect(normalizeMarkers([manual(0, 120)])).toEqual([auto(0), manual(2, 120)])
+    // A marker inside the first bar: one beat in instead.
+    expect(normalizeMarkers([manual(0, 120), auto(1)])).toEqual([auto(0), manual(0.5, 120), auto(1)])
+    // No room even for a beat: the start just follows the detected beats.
+    expect(normalizeMarkers([manual(0, 120), auto(0.5)])).toEqual([auto(0), auto(0.5)])
+    // Already normal: nothing changes.
+    expect(normalizeMarkers([auto(0), manual(2, 120)])).toEqual([auto(0), manual(2, 120)])
   })
 })
 
@@ -179,7 +189,7 @@ describe("click patterns", () => {
     expect(parseMarker({ ...manual(0, 120, 2), clicks })).toEqual({ ...manual(0, 120, 2), clicks })
     expect(parseMarker({ ...manual(0, 120, 2), clicks: [["loud"]] })).toEqual(manual(0, 120, 2))
     expect(parseMarker({ ...manual(0, 120, 2), clicks: [[]] })).toEqual(manual(0, 120, 2))
-    expect(normalizeMarkers([{ ...manual(0, 120, 2), clicks }])[0]).toMatchObject({ clicks })
+    expect(normalizeMarkers([{ ...manual(0, 120, 2), clicks }])[1]).toMatchObject({ clicks }) // lifted off the start, clicks and all
   })
 
   it("fits the pattern to the meter", () => {
