@@ -125,14 +125,33 @@ export type Setlist = {
   name: string
   settings_source: SettingsSource
   transition: Transition
+  /** Seconds of silence between a song's end and the next one's count-in (or first note) when it plays on. */
+  gap_s: number
+  /** Bars of count-in before each song; 0 = none. */
+  count_in_bars: number
   entry_count: number
   duration_s: number | null
   created_at: string
   updated_at: string
 }
-export type SetlistEntry = { id: string; song: Song; settings: PlaybackSettings | null; transition: Transition | null; notes: string }
+/**
+ * A setlist entry's count-in (docs/contract.md): bars (null = the setlist's), clicks a bar (null = the song's meter where it
+ * starts) and tempo as heard (null = the song's tempo where it starts, at the entry's speed).
+ */
+export type CountIn = { bars: number | null; beats: number | null; bpm: number | null }
+export type SetlistEntry = {
+  id: string
+  song: Song
+  settings: PlaybackSettings | null
+  transition: Transition | null
+  notes: string
+  count_in: CountIn
+  /** Where the song starts, in song seconds (a tempo marker); 0 = the beginning. */
+  start_s: number
+}
 export type SetlistDetail = { setlist: Setlist; entries: SetlistEntry[] }
-export type EntryEdit = { id: string; transition: Transition | null; notes: string }
+export type EntryEdit = { id: string; transition: Transition | null; notes: string; count_in: CountIn; start_s: number }
+export type SetlistPatch = { name?: string; settings_source?: SettingsSource; transition?: Transition; gap_s?: number; count_in_bars?: number }
 export type Upload =
   | { mode: "single"; url: string; headers: Record<string, string> }
   | { mode: "multipart"; upload_id: string; part_size: number; part_count: number }
@@ -242,7 +261,7 @@ export const api = {
   setlist: (id: string) => request<SetlistDetail>(`/setlists/${id}`),
   createSetlist: (body: { name: string; settings_source?: SettingsSource; transition?: Transition; song_ids?: string[] }) =>
     request<SetlistDetail>("/setlists", { method: "POST", body }),
-  updateSetlist: (id: string, body: { name?: string; settings_source?: SettingsSource; transition?: Transition }) =>
+  updateSetlist: (id: string, body: SetlistPatch) =>
     request<SetlistDetail>(`/setlists/${id}`, { method: "PATCH", body }),
   removeSetlist: (id: string) => request<void>(`/setlists/${id}`, { method: "DELETE" }),
   addToSetlist: (id: string, songIds: string[]) => request<SetlistDetail>(`/setlists/${id}/entries`, { method: "POST", body: { song_ids: songIds } }),

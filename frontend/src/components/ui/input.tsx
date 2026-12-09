@@ -21,17 +21,22 @@ const inputVariants = cva(
         false: "",
         true: "rounded-r-none",
       },
+      /* Shows a value taken from elsewhere (the song, the setlist) until one is typed in */
+      derived: {
+        false: "",
+        true: "text-muted-foreground",
+      },
     },
-    defaultVariants: { variant: "default", inputSize: "default", attached: false },
+    defaultVariants: { variant: "default", inputSize: "default", attached: false, derived: false },
   }
 )
 
-function Input({ className, type, variant, inputSize, attached, ...props }: React.ComponentProps<"input"> & VariantProps<typeof inputVariants>) {
+function Input({ className, type, variant, inputSize, attached, derived, ...props }: React.ComponentProps<"input"> & VariantProps<typeof inputVariants>) {
   return (
     <InputPrimitive
       type={type}
       data-slot="input"
-      className={cn(inputVariants({ variant, inputSize, attached }), className)}
+      className={cn(inputVariants({ variant, inputSize, attached, derived }), className)}
       {...props}
     />
   )

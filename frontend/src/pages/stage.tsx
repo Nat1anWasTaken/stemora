@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
-import { CloudDownload, Hash, Loader2, Lock, LockOpen, Metronome, Pause, Play, SkipBack, SkipForward, X } from "lucide-react"
+import { CircleCheck, CloudDownload, Hash, Loader2, Lock, LockOpen, Metronome, Pause, Play, SkipBack, SkipForward, SlidersHorizontal, TriangleAlert, X } from "lucide-react"
+import { describeTransition, gapOf, SetlistSettingsPanel } from "@/components/app/setlist-live"
 import { Button } from "@/components/ui/button"
 import { useCommands } from "@/hooks/use-commands"
 import { useThemeColor } from "@/hooks/use-theme-color"
 import { useWakeLock } from "@/hooks/use-wake-lock"
 import { formatClock } from "@/lib/format"
-import { useSetlist } from "@/lib/queries"
+import { useSetlist, useSetlistActions } from "@/lib/queries"
 import { cn } from "@/lib/utils"
 import { transposeChord } from "@/player/analysis"
-import { countInClicks } from "@/player/count-in"
+import { countInClicks, countInPlan, describeCountIn, formatSeconds } from "@/player/count-in"
 import { isOfflineSetlist } from "@/player/offline"
-import { getPosition, usePlayer } from "@/player/store"
+import { getLeadIn, getPosition, getTimeToEnd, usePlayer, type NextSong } from "@/player/store"
 import { heardSemitones, signed } from "@/player/transpose"
 import { MetronomePanel } from "@/player/ui/metronome/metronome-panel"
 import { usePlayerEnvironment } from "@/player/ui/player"
@@ -19,25 +20,50 @@ import { KeyPanel } from "@/player/ui/practice-sheets"
 import { SOURCE_LABEL, useEffectiveSource } from "@/player/ui/settings-source"
 import { usePlayheadTempo } from "@/player/ui/use-playhead-tempo"
 import { usePosition } from "@/player/ui/use-position"
-import { upNext, useUpNext } from "@/player/up-next"
+import { entranceOf, gapAfter, transitionAfter, upNext, useUpNext } from "@/player/up-next"
 
-const COUNT_IN_KEY = "stemora:count-in"
-function useCountIn(): [boolean, (v: boolean) => void] {
-  const [on, setOn] = useState(() => {
-    try {
-      return localStorage.getItem(COUNT_IN_KEY) === "1"
-    } catch {
-      return false
-    }
+/** A value read every animation frame while `active`, re-rendering only when it changes (compare by `key`). */
+function useFrameValue<T>(read: () => T, key: (v: T) => string, active: boolean): T | null {
+  const [v, setV] = useState<T | null>(null)
+  const readRef = useRef(read)
+  const keyRef = useRef(key)
+  useEffect(() => {
+    readRef.current = read
+    keyRef.current = key
   })
-  return [on, (v) => {
-    setOn(v)
-    try {
-      localStorage.setItem(COUNT_IN_KEY, v ? "1" : "0")
-    } catch {
-      /* this visit only */
+  useEffect(() => {
+    if (!active) return
+    let raf = 0
+    let last = ""
+    const tick = () => {
+      const next = readRef.current()
+      const k = keyRef.current(next)
+      if (k !== last) {
+        last = k
+        setV(next)
+      }
+      raf = requestAnimationFrame(tick)
     }
-  }]
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [active])
+  return active ? v : null
+}
+
+/** Seconds to a tenth, or minutes and seconds once longer than a minute. */
+const countdown = (s: number) => (s >= 60 ? formatClock(s) : formatSeconds(s))
+
+/** How the next song is loading in the background: ready, how far along, or failed (with Retry). */
+function NextStatus({ next }: { next: NextSong }) {
+  if (next.status === "ready") return <span className="flex items-center gap-1.5 text-success"><CircleCheck className="size-4" />Ready</span>
+  if (next.status === "loading") return <span className="flex items-center gap-1.5 tabular-nums"><Loader2 className="size-4 animate-spin" />Loading {Math.round(next.progress * 100)}%</span>
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-destructive">
+      <TriangleAlert className="size-4 shrink-0" />
+      <span className="truncate">Not loaded{next.error ? `: ${next.error}` : ""}</span>
+      <Button variant="link" size="inline" onClick={upNext.retryNext}>Retry</Button>
+    </span>
+  )
 }
 
 /** Press and hold to unlock, so a brushed screen never does it; a keyboard press counts at once. */
@@ -100,7 +126,11 @@ export function StagePage() {
   const tempo = usePlayheadTempo()
   const { source } = useEffectiveSource()
   const [locked, setLocked] = useState(false)
-  const [countIn, setCountIn] = useCountIn()
+  const nextSong = usePlayer((s) => s.next)
+  const grid = usePlayer((s) => s.grid)
+  const upNextKey = usePlayer((s) => s.upNextKey)
+  const upSetlist = useUpNext((s) => s.setlist)
+  const { update } = useSetlistActions()
   usePlayerEnvironment()
   useThemeColor("--sheet-top")
   useWakeLock()
@@ -119,12 +149,23 @@ export function StagePage() {
   const entry = d?.entries.find((e) => e.id === item?.entryId)
   const nextEntry = d?.entries.find((e) => e.id === next?.entryId)
   const ready = status === "ready"
+  // How this song comes in (its start and count-in) and what follows it, with the exact seconds.
+  const entrance = here ? entranceOf(item, upSetlist) : null
+  const plan = entrance?.countIn ? countInPlan(grid, entrance.start, speed, entrance.countIn) : null
+  const playsOn = here && !!next && transitionAfter(items, index, upSetlist) === "continue"
+  const nextEntrance = playsOn ? entranceOf(next, upSetlist) : null
+  const shown = here && item?.key === upNextKey
+  const leadIn = useFrameValue(() => getLeadIn(), (l) => (l ? `${Math.ceil(l.song * 10)}:${l.clicks.filter((c) => c <= 0).length}` : ""), shown && playing)
+  const toNext = useFrameValue(() => getTimeToEnd(), (t) => (t === null ? "" : String(t >= 60 ? Math.ceil(t) : Math.ceil(t * 10))), playsOn && playing && !leadIn)
 
   const toggle = () => {
     const p = usePlayer.getState()
     if (p.playing) return p.pause()
-    p.play(countIn ? countInClicks(p.grid, getPosition(), p.speed) : [])
+    const s = useUpNext.getState()
+    const e = entranceOf(s.items[s.index], s.setlist)
+    p.play(e.countIn ? countInClicks(p.grid, getPosition(), p.speed, e.countIn) : [])
   }
+  const countInBars = d?.setlist.count_in_bars ?? 0
   useCommands(() => [
     { id: "stage.toggle", title: "Play / pause", group: "Stage", keywords: ["start", "stop"], shortcut: "Space", enabled: () => usePlayer.getState().status === "ready", run: toggle },
     { id: "stage.next", title: "Next song", group: "Stage", keywords: ["pedal", "skip"], shortcut: "PageDown", run: upNext.next },
@@ -132,7 +173,7 @@ export function StagePage() {
     { id: "stage.previous", title: "Previous song", group: "Stage", keywords: ["pedal", "back"], shortcut: "PageUp", run: upNext.previous },
     { id: "stage.previous-arrow", title: "Previous song (arrow)", group: "Stage", keywords: ["pedal"], shortcut: "ArrowLeft", run: upNext.previous },
     { id: "stage.lock", title: locked ? "Unlock the screen" : "Lock the screen", group: "Stage", keywords: ["touch"], run: () => setLocked((l) => !l) },
-    { id: "stage.count-in", title: countIn ? "Turn count-in off" : "Turn count-in on", group: "Stage", keywords: ["click", "metronome"], run: () => setCountIn(!countIn) },
+    { id: "stage.count-in", title: countInBars > 0 ? "Turn the setlist's count-in off" : "Turn a one-bar count-in on", group: "Stage", keywords: ["click", "metronome"], enabled: () => !!d, run: () => d && update.mutate({ id: d.setlist.id, count_in_bars: countInBars > 0 ? 0 : 1 }) },
     { id: "stage.exit", title: "Leave stage view", group: "Stage", keywords: ["exit", "close"], shortcut: "Escape", run: () => nav(`/setlists/${id}`) },
   ], "view")
 
@@ -169,10 +210,35 @@ export function StagePage() {
             {tempo.num > 0 && <span className="tabular-nums">{tempo.num}/{tempo.den}</span>}
             {ready ? <Clock /> : status === "loading" ? <Loader2 className="size-5 animate-spin" /> : null}
           </p>
+          {(plan || (entrance?.start ?? 0) > 0) && (
+            <p className="text-lg text-muted-foreground tabular-nums md:text-xl">
+              {[plan ? `Count-in ${describeCountIn(plan)} (${formatSeconds(plan.seconds)})` : null, entrance && entrance.start > 0 ? `from ${formatClock(entrance.start)}` : null].filter(Boolean).join(" · ")}
+            </p>
+          )}
+          {leadIn && (
+            <p className="flex items-baseline gap-3 tabular-nums" role="timer">
+              {plan && leadIn.clicks.some((c) => c <= 0) ? (
+                <>
+                  <span className="text-6xl font-semibold text-primary md:text-7xl">{((leadIn.clicks.filter((c) => c <= 0).length - 1) % plan.beats) + 1}</span>
+                  <span className="text-xl text-muted-foreground">Count-in, bar {Math.floor((leadIn.clicks.filter((c) => c <= 0).length - 1) / plan.beats) + 1} of {plan.bars} · starts in {formatSeconds(leadIn.song)}</span>
+                </>
+              ) : (
+                <>
+                  <span className="text-6xl font-semibold text-primary md:text-7xl">{formatSeconds(leadIn.song)}</span>
+                  <span className="text-xl text-muted-foreground">{leadIn.clicks.length > 0 ? "until the count-in ends and the song starts" : "until the song starts"}</span>
+                </>
+              )}
+            </p>
+          )}
           {entry?.notes && <p className="text-2xl font-medium text-primary md:text-3xl">{entry.notes}</p>}
         </div>
         <div className="flex flex-col gap-1 border-t border-border pt-4">
-          <span className="text-sm text-muted-foreground">Next</span>
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground tabular-nums">
+            <span>Next</span>
+            {next && d && <span>{describeTransition(transitionAfter(items, index, upSetlist), d.setlist)}{nextEntrance?.countIn ? ", with a count-in" : ""}</span>}
+            {toNext !== null && <span className="text-foreground">{nextEntrance?.countIn ? "Count-in" : "Starts"} in {countdown(toNext + gapAfter(upSetlist))}</span>}
+            {next && nextSong?.key === next.key && <NextStatus next={nextSong} />}
+          </span>
           <span className="truncate text-2xl font-semibold md:text-3xl">{next?.title ?? "End of the set"}</span>
           {nextEntry?.notes && <span className="truncate text-lg text-muted-foreground">{nextEntry.notes}</span>}
         </div>
@@ -187,7 +253,12 @@ export function StagePage() {
           <Button variant="ghost" size="icon-xl" aria-label="Next song" disabled={locked || !next} onClick={upNext.next}><SkipForward /></Button>
         </div>
         <div className="flex items-center justify-center gap-2">
-          <Button variant="toggle" size="lg" aria-pressed={countIn} disabled={locked} onClick={() => setCountIn(!countIn)}>Count-in</Button>
+          {d && (
+            <SetlistSettingsPanel
+              d={d}
+              trigger={<Button variant="toggle" size="lg" aria-pressed={countInBars > 0 || d.setlist.transition === "continue"} aria-label={`Setlist settings: ${countInBars > 0 ? `${countInBars}-bar count-in` : "no count-in"}, ${formatSeconds(gapOf(d.setlist))} gap`} disabled={locked}><SlidersHorizontal />Count-in &amp; gap</Button>}
+            />
+          )}
           <MetronomePanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Metronome and tempo" aria-pressed={metronome || speed !== 1} disabled={locked}><Metronome /></Button>} />
           <KeyPanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Key" aria-pressed={semitones !== 0} disabled={locked}><Hash /></Button>} />
         </div>

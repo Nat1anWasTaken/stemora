@@ -15,18 +15,20 @@ import {
   Play,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
+  Timer,
   Trash2,
   X,
 } from "lucide-react"
 import { ActionMenu, type MenuEntry } from "@/components/app/action-menu"
 import { ConfirmDialog, RenameDialog } from "@/components/app/dialogs"
 import { LibraryTabs } from "@/components/app/library-tabs"
+import { describeEntrance, describeSetlist, describeTransition, EntranceDialog, SetlistSettingsPanel, TRANSITION_LABEL, TRANSITION_OPTIONS } from "@/components/app/setlist-live"
 import { SongArtwork } from "@/components/app/song-bits"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useCommands } from "@/hooks/use-commands"
-import { api, type Setlist, type SetlistDetail, type SetlistEntry, type SettingsSource, type Transition } from "@/lib/api"
+import { api, type EntryEdit, type Setlist, type SetlistDetail, type SetlistEntry, type Transition } from "@/lib/api"
 import { formatClock } from "@/lib/format"
 import { keys, useSetlist, useSetlistActions, useSetlists } from "@/lib/queries"
 import { queryClient } from "@/lib/query-client"
@@ -39,9 +41,6 @@ import { songDetail, upNext } from "@/player/up-next"
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 export const setlistSummary = (l: Setlist) => [plural(l.entry_count, "song"), l.duration_s ? formatClock(l.duration_s) : null].filter(Boolean).join(" · ")
 
-const SOURCE_OPTIONS = (["setlist", "song", "listening"] as const).map((v) => ({ value: v, label: SOURCE_LABEL[v] }))
-const TRANSITION_LABEL: Record<Transition, string> = { continue: "Play the next song", stop: "Wait for Play" }
-const TRANSITION_OPTIONS = (["stop", "continue"] as const).map((v) => ({ value: v, label: TRANSITION_LABEL[v] }))
 
 /** Starts the setlist (from entry `start`) in Up Next. */
 async function playSetlist(id: string, start = 0, autoplay = false) {
@@ -136,15 +135,16 @@ export function SetlistsView() {
 function EntryRow({ d, e, i }: { d: SetlistDetail; e: SetlistEntry; i: number }) {
   const { entries } = useSetlistActions()
   const [notes, setNotes] = useState(false)
+  const [entrance, setEntrance] = useState(false)
   const list = d.entries
-  const edits = () => list.map((x) => ({ id: x.id, transition: x.transition, notes: x.notes }))
-  const save = (next: ReturnType<typeof edits>) => entries.mutate({ id: d.setlist.id, entries: next })
+  const edits = (): EntryEdit[] => list.map((x) => ({ id: x.id, transition: x.transition, notes: x.notes, count_in: x.count_in, start_s: x.start_s }))
+  const save = (next: EntryEdit[]) => entries.mutate({ id: d.setlist.id, entries: next })
   const move = (by: -1 | 1) => {
     const next = edits()
     ;[next[i], next[i + by]] = [next[i + by], next[i]]
     save(next)
   }
-  const patch = (p: Partial<{ transition: Transition | null; notes: string }>) => save(edits().map((x) => (x.id === e.id ? { ...x, ...p } : x)))
+  const patch = (p: Partial<Omit<EntryEdit, "id">>) => save(edits().map((x) => (x.id === e.id ? { ...x, ...p } : x)))
   const resetSettings = async () => {
     try {
       const song = await songDetail(e.song.id)
@@ -164,6 +164,7 @@ function EntryRow({ d, e, i }: { d: SetlistDetail; e: SetlistEntry; i: number })
     { key: "up", label: "Move up", icon: <ArrowUp />, disabled: i === 0, onSelect: () => move(-1) },
     { key: "down", label: "Move down", icon: <ArrowDown />, disabled: last, onSelect: () => move(1) },
     { key: "notes", label: e.notes ? "Edit notes" : "Add notes", icon: <NotebookPen />, onSelect: () => setNotes(true) },
+    { key: "entrance", label: "Count-in and start…", icon: <Timer />, onSelect: () => setEntrance(true) },
     { key: "reset", label: "Use the song's settings again", icon: <RotateCcw />, onSelect: () => void resetSettings() },
     { key: "sep", separator: true },
     {
@@ -178,18 +179,27 @@ function EntryRow({ d, e, i }: { d: SetlistDetail; e: SetlistEntry; i: number })
     { key: "sep2", separator: true },
     { key: "remove", label: "Remove from setlist", icon: <X />, destructive: true, onSelect: () => save(edits().filter((x) => x.id !== e.id)) },
   ]
+  const entranceText = describeEntrance(d.setlist, e)
   return (
-    <li className="flex items-center gap-3 rounded-2xl border border-border bg-card px-3 py-2">
-      <span className="w-6 shrink-0 text-center text-sm text-muted-foreground tabular-nums">{i + 1}</span>
-      <SongArtwork id={e.song.id} size="xs" dim={!ready} />
-      <button type="button" disabled={!ready} onClick={() => upNext.playSetlist(d, i)} className="pressable flex min-h-11 min-w-0 flex-1 flex-col justify-center text-left">
-        <span className="truncate text-sm font-semibold">{e.song.title}</span>
-        <span className="truncate text-xs text-muted-foreground">
-          {[e.song.duration_s ? formatClock(e.song.duration_s) : null, e.notes || null, !ready ? "Not ready" : null].filter(Boolean).join(" · ")}
+    <li className="flex flex-col gap-1">
+      <div className="flex items-center gap-3 rounded-2xl border border-border bg-card px-3 py-2">
+        <span className="w-6 shrink-0 text-center text-sm text-muted-foreground tabular-nums">{i + 1}</span>
+        <SongArtwork id={e.song.id} size="xs" dim={!ready} />
+        <button type="button" disabled={!ready} onClick={() => upNext.playSetlist(d, i)} className="pressable flex min-h-11 min-w-0 flex-1 flex-col justify-center text-left">
+          <span className="truncate text-sm font-semibold">{e.song.title}</span>
+          <span className="truncate text-xs text-muted-foreground">
+            {[e.song.duration_s ? formatClock(e.song.duration_s) : null, entranceText || null, e.notes || null, !ready ? "Not ready" : null].filter(Boolean).join(" · ")}
+          </span>
+        </button>
+        <ActionMenu title={e.song.title} entries={menu} trigger={<Button variant="ghost" size="icon" aria-label={`Options for ${e.song.title}`}><MoreHorizontal /></Button>} />
+      </div>
+      {!last && (
+        <span className="flex items-center gap-1.5 pl-12 text-xs text-muted-foreground tabular-nums">
+          <ArrowDown className="size-3" aria-hidden />
+          {describeTransition(after, d.setlist)}
+          {own && <span>· set for this song</span>}
         </span>
-      </button>
-      {!last && own && <Badge variant="soft" className="hidden sm:inline-flex">{after === "continue" ? "Plays on" : "Waits"}</Badge>}
-      <ActionMenu title={e.song.title} entries={menu} trigger={<Button variant="ghost" size="icon" aria-label={`Options for ${e.song.title}`}><MoreHorizontal /></Button>} />
+      )}
       <RenameDialog
         open={notes}
         onOpenChange={setNotes}
@@ -202,6 +212,7 @@ function EntryRow({ d, e, i }: { d: SetlistDetail; e: SetlistEntry; i: number })
         allowEmpty
         onRename={(t) => patch({ notes: t })}
       />
+      <EntranceDialog d={d} e={e} open={entrance} onOpenChange={setEntrance} onSave={(v) => patch(v)} />
     </li>
   )
 }
@@ -272,8 +283,6 @@ export function SetlistPage() {
   const l = d.setlist
   const menu: MenuEntry[] = [
     { key: "rename", label: "Rename", icon: <Pencil />, onSelect: () => setRenaming(true) },
-    { key: "source", radio: { label: "Play with", value: l.settings_source, onValueChange: (v) => update.mutate({ id: l.id, settings_source: v as SettingsSource }), options: SOURCE_OPTIONS } },
-    { key: "transition", radio: { label: "After each song", value: l.transition, onValueChange: (v) => update.mutate({ id: l.id, transition: v as Transition }), options: TRANSITION_OPTIONS } },
     { key: "sep", separator: true },
     offline.marked
       ? { key: "offline", label: "Remove offline copy", icon: <CloudOff />, onSelect: () => void offline.remove() }
@@ -289,7 +298,7 @@ export function SetlistPage() {
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="truncate text-3xl font-semibold md:text-4xl">{l.name}</h1>
-            <p className="text-muted-foreground">{setlistSummary(l)} · {SOURCE_LABEL[l.settings_source]} · {l.transition === "continue" ? "Plays straight through" : "Waits between songs"}</p>
+            <p className="text-muted-foreground tabular-nums">{setlistSummary(l)} · {SOURCE_LABEL[l.settings_source]} · {describeSetlist(l)}</p>
             {(offline.busy || offline.marked) && (
               <p className={cn("flex items-center gap-1.5 text-sm", offline.complete ? "text-success" : "text-muted-foreground")} aria-live="polite">
                 {offline.busy ? <Loader2 className="size-4 animate-spin" /> : <CloudDownload className="size-4" />}
@@ -297,7 +306,10 @@ export function SetlistPage() {
               </p>
             )}
           </div>
-          <ActionMenu title={l.name} entries={menu} trigger={<Button variant="secondary" size="icon-lg" aria-label="Setlist options"><MoreHorizontal /></Button>} />
+          <div className="flex shrink-0 gap-2">
+            <SetlistSettingsPanel d={d} trigger={<Button variant="secondary" size="icon-lg" aria-label="Setlist settings"><SlidersHorizontal /></Button>} />
+            <ActionMenu title={l.name} entries={menu} trigger={<Button variant="secondary" size="icon-lg" aria-label="Setlist options"><MoreHorizontal /></Button>} />
+          </div>
         </div>
         <div className="flex gap-2">
           <Button size="lg" disabled={!playable} onClick={() => upNext.playSetlist(d, 0)}><Play />Play</Button>
@@ -310,7 +322,7 @@ export function SetlistPage() {
           <Button variant="secondary" render={<Link to="/" />}>Go to the Library</Button>
         </div>
       ) : (
-        <ol className="flex flex-col gap-2">{d.entries.map((e, i) => <EntryRow key={e.id} d={d} e={e} i={i} />)}</ol>
+        <ol className="flex flex-col gap-1">{d.entries.map((e, i) => <EntryRow key={e.id} d={d} e={e} i={i} />)}</ol>
       )}
       <RenameDialog open={renaming} onOpenChange={setRenaming} title={l.name} heading="Rename setlist" description="The name shown in your library and on stage." label="Setlist name" onRename={(name) => update.mutate({ id: l.id, name })} />
       <ConfirmDialog
