@@ -1,9 +1,9 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { usePlayer } from "@/player/store"
-import { api, ApiError, isActive, isLinkImport, retryModel, type EntryEdit, type Model, type Setlist, type SetlistDetail, type SettingsSource, type Song, type SongPage, type SongSort, type SongStatus, type Transition, type User } from "@/lib/api"
+import { api, ApiError, isActive, isLinkImport, retryModel, type EntryEdit, type Model, type Setlist, type SetlistDetail, type SetlistPatch, type Song, type SongPage, type SongSort, type SongStatus, type User } from "@/lib/api"
 import { hasOfflineSetlists, offlineSetlist, rememberedMe, rememberMe, removeSetlistOffline } from "@/player/offline"
-import { useUpNext } from "@/player/up-next"
+import { entryFields, upNextSetlist, useUpNext } from "@/player/up-next"
 
 export const keys = {
   me: ["me"] as const,
@@ -178,12 +178,29 @@ export function useSetlistActions() {
     onError: (e) => toast.error(message(e)),
   })
   const update = useMutation({
-    mutationFn: (v: { id: string; name?: string; settings_source?: SettingsSource; transition?: Transition }) => {
+    mutationFn: (v: { id: string } & SetlistPatch) => {
       const { id, ...body } = v
       return api.updateSetlist(id, body)
     },
+    // Shown (and heard: the gap, the count-in) at once; a failure puts the saved setlist back.
+    onMutate: (v) => {
+      const { id, ...patch } = v
+      const before = qc.getQueryData<SetlistDetail>(keys.setlist(id))
+      if (before) {
+        const next = { ...before, setlist: { ...before.setlist, ...patch } }
+        qc.setQueryData<SetlistDetail>(keys.setlist(id), next)
+        syncUpNext(next)
+      }
+      return { before }
+    },
     onSuccess: saved,
-    onError: (e) => toast.error(message(e)),
+    onError: (e, v, ctx) => {
+      if (ctx?.before) {
+        qc.setQueryData(keys.setlist(v.id), ctx.before)
+        syncUpNext(ctx.before)
+      }
+      toast.error(message(e))
+    },
   })
   const add = useMutation({
     mutationFn: (v: { id: string; songIds: string[] }) => api.addToSetlist(v.id, v.songIds),
@@ -201,15 +218,19 @@ export function useSetlistActions() {
           ...before,
           entries: v.entries.flatMap((e) => {
             const old = byId.get(e.id)
-            return old ? [{ ...old, transition: e.transition, notes: e.notes }] : []
+            return old ? [{ ...old, transition: e.transition, notes: e.notes, count_in: e.count_in, start_s: e.start_s }] : []
           }),
         })
+        syncUpNext(qc.getQueryData<SetlistDetail>(keys.setlist(v.id))!)
       }
       return { before }
     },
     onSuccess: saved,
     onError: (e, v, ctx) => {
-      if (ctx?.before) qc.setQueryData(keys.setlist(v.id), ctx.before)
+      if (ctx?.before) {
+        qc.setQueryData(keys.setlist(v.id), ctx.before)
+        syncUpNext(ctx.before)
+      }
       toast.error(message(e))
     },
   })
@@ -226,16 +247,16 @@ export function useSetlistActions() {
   return { create, update, add, entries, remove }
 }
 
-/** Entries the setlist being played no longer has, or whose transition changed, are brought into Up Next. */
+/** Changes to the setlist being played (transitions, the gap, count-ins, starts, titles) are brought into Up Next. */
 function syncUpNext(d: SetlistDetail) {
   const s = useUpNext.getState()
   if (s.setlist?.id !== d.setlist.id) return
   const byId = new Map(d.entries.map((e) => [e.id, e]))
   useUpNext.setState({
-    setlist: { id: d.setlist.id, name: d.setlist.name, transition: d.setlist.transition },
+    setlist: upNextSetlist(d),
     items: s.items.map((it) => {
       const e = it.entryId ? byId.get(it.entryId) : undefined
-      return e ? { ...it, title: e.song.title, transition: e.transition } : it
+      return e ? { ...it, title: e.song.title, ...entryFields(e) } : it
     }),
   })
 }

@@ -58,7 +58,9 @@ Same kind of thing, same component; one home per control; settings are edited in
 | Add to Up Next gesture | swipe a Library song right (left is Delete) | `use-swipe-action` |
 | Next / previous song | mini player, Up Next panel, lock screen, command palette | Media Session, `useCommands` |
 | Mini player | above the bottom nav on phones, bottom of the main area on desktop | `glass`, like the nav |
-| Setlists | Library tab; a setlist page with Play, Perform and an options menu; entry menus | `pill` tabs, `ActionMenu` |
+| Setlists | Library tab; a setlist page with Play, Perform, Setlist settings and an options menu; entry menus | `pill` tabs, `ActionMenu` |
+| Setlist settings (play with, after each song, gap, count-in bars) | setlist page header, and "Count-in & gap" in Stage view | `ResponsivePanel` |
+| A song's count-in and start | "Count-in and start…" in its entry menu | `ResponsiveDialog` |
 | A song that stops | the next song is loaded paused, shown in the player, mini player and Stage view | — |
 
 The transport row keeps its five practice buttons; previous/next song do not go there (seven 44 px buttons do not fit a
@@ -68,14 +70,36 @@ shrinks it to the mini player and returns to the page it was opened from, instea
 
 Stage view: a full-screen view entered with Perform on a setlist: large type, next song, a touch lock,
 screen wake lock, page-turner pedals (they send `PageDown`/`ArrowRight`, registered as commands), count-in, and
-"Make available offline" for the whole setlist (stems cached by song and stem, not by presigned URL).
+"Make available offline" for the whole setlist (stems cached by song and stem, not by presigned URL). It shows the
+current song's count-in exactly ("1 bar of 4 at 120 BPM (2.0 s) · from 0:32"), a countdown and the count-in's beats while
+a song waits to start, and for the next song how it follows ("Plays on after 2.0 s"), when ("Count-in in 3:12") and
+whether it has loaded (Ready, Loading 45 %, or Not loaded with Retry).
 
 ## Playing
 Up Next (`frontend/src/player/up-next.ts`) is kept in this browser. Opening a song makes it the current one, keeping
 the rest. When a song ends, the next one plays (songs outside a setlist), or follows the transition after it: the
-entry's own, else the setlist's; *stop* loads the next song and waits. All songs share one AudioContext and the silent
-keep-alive element keeps running between songs, so the next one can start by itself on iOS. A count-in (Stage view)
-plays one bar in the meter and tempo of the bar being started, through the metronome's sound.
+entry's own, else the setlist's; *stop* shows the next song and waits for Play. All songs share one AudioContext and the
+silent keep-alive element keeps running between songs, so the next one can start by itself on iOS.
+
+**The next song is loaded ahead.** Once the current song is in, the next item of Up Next is downloaded, decoded and
+made ready to play (stretchers built for its speed and key, its beat grid worked out) in an engine of its own
+(`store.ts`, `prepareStandby`), from the offline copy when there is one. A failed load is tried again after 2, 8 and
+30 s, then only with Retry. Showing it is instant: pressing Next, a *stop* transition and a song ending all swap it in
+without touching the network. Reordering Up Next or changing the settings source updates or replaces it. Two songs
+are decoded at once while this runs, which costs memory (roughly 85 MB per stem for four minutes at 44.1 kHz).
+
+**Exact gaps.** When a song plays on into the next, the next one is scheduled on the audio clock while the current one
+still plays: its count-in starts exactly `gap_s` after the current song's last sample, and the song after the count-in,
+sample-accurately and also in a background tab, rather than when the page hears about the end. Seeking, pausing, a speed
+change or a loop on the current song reschedules or cancels it; pausing during the gap cancels it. Songs outside a
+setlist play on with no gap. A song that was not loaded in time still keeps the gap when it can, counted from the end.
+
+**Count-in and start.** A setlist has a count-in of 0-8 bars (0 = none). Each entry may set its own bars, clicks a bar
+and tempo (as heard, so the entry's speed does not change a set tempo); left unset, the clicks a bar and the tempo are
+those of the bar the song starts in, heard at its speed. An entry can also start at one of its song's tempo markers
+(`start_s`): the song is shown there, Previous returns there, and the count-in takes that bar's meter and tempo. The
+count-in plays before a setlist song that starts by itself and before Play in Stage view, through the metronome's
+sound, beat 1 of every bar accented.
 
 ## Offline
 "Make available offline" on a setlist keeps every ready song's stems, peaks, analysis and details in Cache Storage

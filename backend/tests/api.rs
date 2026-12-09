@@ -2551,6 +2551,13 @@ async fn setlists() {
     assert_eq!(r.body["setlist"]["name"], json!("Friday gig"));
     assert_eq!(r.body["setlist"]["settings_source"], json!("setlist"));
     assert_eq!(r.body["setlist"]["transition"], json!("stop"));
+    assert_eq!(r.body["setlist"]["gap_s"], json!(2.0));
+    assert_eq!(r.body["setlist"]["count_in_bars"], json!(0));
+    assert_eq!(
+        r.body["entries"][0]["count_in"],
+        json!({"bars": null, "beats": null, "bpm": null})
+    );
+    assert_eq!(r.body["entries"][0]["start_s"], json!(0.0));
     assert_eq!(r.body["entries"].as_array().unwrap().len(), 1);
     assert_eq!(r.body["entries"][0]["song"]["id"], json!(a));
     assert_eq!(r.body["entries"][0]["settings"]["semitones"], json!(-2));
@@ -2580,6 +2587,45 @@ async fn setlists() {
     assert_eq!(r.body["entries"][0]["song"]["id"], json!(b));
     assert_eq!(r.body["entries"][0]["transition"], json!("continue"));
     assert_eq!(r.body["entries"][0]["notes"], json!("capo 2"));
+
+    // count-in and start: set with the list, kept when a client leaves them out
+    let r = put(
+        format!("/api/setlists/{id}/entries"),
+        bob.clone(),
+        json!({"entries": [
+            {"id": e1, "transition": "continue", "notes": "capo 2", "count_in": {"bars": 2, "beats": 3, "bpm": 96.5}, "start_s": 12.25},
+            {"id": e0, "transition": null},
+        ]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        r.body["entries"][0]["count_in"],
+        json!({"bars": 2, "beats": 3, "bpm": 96.5})
+    );
+    assert_eq!(r.body["entries"][0]["start_s"], json!(12.25));
+    let r = put(
+        format!("/api/setlists/{id}/entries"),
+        bob.clone(),
+        json!({"entries": [{"id": e1, "transition": "continue", "notes": "capo 2"}, {"id": e0, "transition": null}]}),
+    )
+    .await;
+    assert_eq!(r.body["entries"][0]["count_in"]["bars"], json!(2));
+    assert_eq!(r.body["entries"][0]["start_s"], json!(12.25));
+    for bad in [
+        json!({"id": e1, "transition": null, "count_in": {"bars": 9}}),
+        json!({"id": e1, "transition": null, "count_in": {"beats": 0}}),
+        json!({"id": e1, "transition": null, "count_in": {"bpm": 500}}),
+        json!({"id": e1, "transition": null, "start_s": -1}),
+    ] {
+        let r = put(
+            format!("/api/setlists/{id}/entries"),
+            bob.clone(),
+            json!({"entries": [bad, {"id": e0, "transition": null}]}),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
     put(
         format!("/api/songs/{a}/settings"),
         bob.clone(),
@@ -2627,11 +2673,31 @@ async fn setlists() {
             &format!("/api/setlists/{id}"),
             Some(&bob),
             None,
-            Some(json!({"name": "Sat", "transition": "continue"})),
+            Some(
+                json!({"name": "Sat", "transition": "continue", "gap_s": 3.5, "count_in_bars": 1}),
+            ),
         )
         .await;
     assert_eq!(r.body["setlist"]["name"], json!("Sat"));
     assert_eq!(r.body["setlist"]["transition"], json!("continue"));
+    assert_eq!(r.body["setlist"]["gap_s"], json!(3.5));
+    assert_eq!(r.body["setlist"]["count_in_bars"], json!(1));
+    for bad in [
+        json!({"gap_s": 61}),
+        json!({"gap_s": -0.5}),
+        json!({"count_in_bars": 9}),
+    ] {
+        let r = app
+            .req(
+                Method::PATCH,
+                &format!("/api/setlists/{id}"),
+                Some(&bob),
+                None,
+                Some(bad),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
     let l = app.get("/api/setlists", &bob).await;
     assert_eq!(l.body["setlists"].as_array().unwrap().len(), 1);
     assert_eq!(

@@ -20,6 +20,10 @@
  * all) delays all of it alike, so stems and clicks stay together. Only what the engine reports as heard (`position`)
  * takes the delay off the clock, so the playhead and charts match the sound; restarts keep using the clock position
  * so they continue the sound without a jump.
+ *
+ * Back to back (docs/playback.md, Playing): the next song of Up Next is loaded in an engine of its own while this one
+ * plays. `onEndChange` says when this song leaves the audio clock, so the next engine can be started on the same clock
+ * at that moment plus the gap (`play(countIn, at)`), sample-accurate rather than waiting for the `ended` event.
  */
 import type { StretchNode } from "signalsmith-stretch"
 import type { StemName } from "@/lib/api"
@@ -99,6 +103,10 @@ export class StemEngine {
   private metroUntil = 0
   private scheduled: { osc: AudioScheduledSourceNode; when: number }[] = []
   private countIn: AudioScheduledSourceNode[] = []
+  /** Context times of the count-in's clicks, for showing it (`leadIn`). */
+  private countInTimes: number[] = []
+  /** Last end time reported through `onEndChange`. */
+  private reportedEnd: number | null = null
   private sound: ClickSound = clickSound(DEFAULT_CLICK_SOUND)
   /** The user's correction to the browser's output latency, in milliseconds. */
   private outputOffset = 0
@@ -122,6 +130,11 @@ export class StemEngine {
   onEnded: (() => void) | null = null
   /** Called if the stretcher fails to start after loadShifter reported it available. */
   onShiftUnavailable: (() => void) | null = null
+  /**
+   * Called with the context time at which the song's last sample leaves the audio clock whenever that changes (play,
+   * seek, speed, loop), and with null when it will not end by itself (paused, looping). Not called when it ends.
+   */
+  onEndChange: ((end: number | null) => void) | null = null
 
   get isPlaying() {
     return this.playing
@@ -261,9 +274,10 @@ export class StemEngine {
 
   /**
    * Must be called from a user gesture the first time (iOS). `countIn` clicks are played first (the metronome's sound,
-   * whether or not the metronome is on), and the song starts after the earliest of them.
+   * whether or not the metronome is on), and the song starts after the earliest of them: as soon as it can, or at
+   * context time `at` (the song's first sample; the count-in before it) when that is still far enough ahead.
    */
-  async play(countIn: CountInClick[] = []) {
+  async play(countIn: CountInClick[] = [], at = 0) {
     const ctx = this.ensureContext()
     if (this.playing || this.stems.length === 0) return
     if (ctx.state !== "running") await ctx.resume()
@@ -271,11 +285,40 @@ export class StemEngine {
     if (this.loop?.enabled && pos >= this.loop.b) pos = this.loop.a
     this.playing = true
     const lead = Math.max(0, ...countIn.map((c) => c.before))
-    const start = ctx.currentTime + 0.08 + lead
+    const start = Math.max(at, ctx.currentTime + 0.08 + lead)
     if (countIn.length > 0 && this.soundLoaded()) {
-      for (const c of countIn) this.countIn.push(this.sound.play(ctx, start - c.before, c.level, this.metroGain!))
+      for (const c of countIn) {
+        this.countIn.push(this.sound.play(ctx, start - c.before, c.level, this.metroGain!))
+        this.countInTimes.push(start - c.before)
+      }
     }
     this.startSources(pos, start)
+  }
+
+  /**
+   * While the song waits to start (a scheduled start, a count-in): seconds until it is heard, and until each count-in
+   * click is heard (negative once heard). Null when nothing is waiting.
+   */
+  get leadIn(): { song: number; clicks: number[] } | null {
+    if (!this.playing || !this.ctx) return null
+    const now = this.ctx.currentTime - this.outputDelay
+    if (now >= this.startedAt) return null
+    return { song: this.startedAt - now, clicks: this.countInTimes.map((t) => t - now) }
+  }
+
+  /** Starts decoding the metronome sound's files, if it has any, so a scheduled count-in can use them. */
+  prepareSound() {
+    this.soundLoaded()
+  }
+
+  /** Context time at which the song leaves the audio clock while it will end by itself (what `onEndChange` last said). */
+  get scheduledEnd(): number | null {
+    return this.reportedEnd
+  }
+
+  /** Resolves once the stretchers the speed and key need are built (at once when none are). */
+  stretchReady(): Promise<void> {
+    return this.stretchBuild ?? Promise.resolve()
   }
 
   private silenceCountIn() {
@@ -287,6 +330,7 @@ export class StemEngine {
       }
     }
     this.countIn = []
+    this.countInTimes = []
   }
 
   pause() {
@@ -297,6 +341,7 @@ export class StemEngine {
     this.playing = false
     this.stopSources()
     this.stopMetronome()
+    this.reportEnd(null)
   }
 
   toggle() {
@@ -394,7 +439,8 @@ export class StemEngine {
     const when = Math.max(ctx.currentTime, this.startedAt)
     const pos = this.positionAt(when, previousSpeed)
     if (this.useStretch !== this.stretching) {
-      this.startSources(pos, ctx.currentTime + 0.03)
+      // A start still ahead (a count-in, the next song's scheduled start) keeps its time.
+      this.startSources(pos, Math.max(ctx.currentTime + 0.03, this.startedAt))
       return
     }
     this.retimed.push({ offset: this.offset, startedAt: this.startedAt, speed: previousSpeed })
@@ -522,13 +568,14 @@ export class StemEngine {
   private armEnd() {
     this.disarmEnd()
     const ctx = this.ctx
-    if (!ctx || !this.playing || this.activeLoop) return
+    if (!ctx || !this.playing || this.activeLoop) return this.reportEnd(null)
     const clock = ctx.createConstantSource()
     clock.offset.value = 0
     clock.connect(this.master!)
     clock.onended = () => {
       if (clock !== this.endClock || !this.playing) return
       this.playing = false
+      this.reportedEnd = null
       this.offset = 0
       this.stopSources()
       this.stopMetronome()
@@ -536,8 +583,15 @@ export class StemEngine {
     }
     clock.start()
     // Ends once the last of the song has been heard, not when it leaves the clock, so the playhead reaches the end.
-    clock.stop(this.startedAt + Math.max(0, this.duration - this.offset) / this.speed + this.outputDelay)
+    const end = this.startedAt + Math.max(0, this.duration - this.offset) / this.speed
+    clock.stop(end + this.outputDelay)
     this.endClock = clock
+    this.reportEnd(end)
+  }
+  private reportEnd(end: number | null) {
+    if (end === this.reportedEnd) return
+    this.reportedEnd = end
+    this.onEndChange?.(end)
   }
   private disarmEnd() {
     if (!this.endClock) return
@@ -619,6 +673,7 @@ export class StemEngine {
     this.playing = false
     this.onEnded = null
     this.onShiftUnavailable = null
+    this.onEndChange = null
     // The context is shared with the next song's engine: disconnect this one's nodes instead of closing it.
     for (const n of this.stretches) n.disconnect()
     this.stretches = []

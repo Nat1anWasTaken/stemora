@@ -22,6 +22,11 @@ const MAX_NOTES: usize = 1000;
 const MAX_ENTRIES: usize = 500;
 const SOURCES: [&str; 3] = ["song", "setlist", "listening"];
 const TRANSITIONS: [&str; 2] = ["continue", "stop"];
+/// Longest silence between songs, in seconds.
+const MAX_GAP_S: f64 = 60.0;
+const MAX_COUNT_IN_BARS: i16 = 8;
+const MAX_COUNT_IN_BEATS: i16 = 32;
+const COUNT_IN_BPM: (f64, f64) = (20.0, 400.0);
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -43,13 +48,16 @@ struct SetlistRow {
     name: String,
     settings_source: String,
     transition: String,
+    gap_s: f64,
+    count_in_bars: i16,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
     entry_count: i64,
     duration_s: Option<f64>,
 }
 
-const SETLIST_SELECT: &str = "SELECT l.id, l.name, l.settings_source, l.transition, l.created_at, l.updated_at, \
+const SETLIST_SELECT: &str = "SELECT l.id, l.name, l.settings_source, l.transition, l.gap_s, l.count_in_bars, \
+    l.created_at, l.updated_at, \
     (SELECT count(*) FROM setlist_entries e WHERE e.setlist_id = l.id) AS entry_count, \
     (SELECT sum(s.duration_s) FROM setlist_entries e JOIN songs s ON s.id = e.song_id WHERE e.setlist_id = l.id) AS duration_s \
     FROM setlists l";
@@ -57,6 +65,7 @@ const SETLIST_SELECT: &str = "SELECT l.id, l.name, l.settings_source, l.transiti
 fn setlist_json(r: &SetlistRow) -> Value {
     json!({
         "id": r.id, "name": r.name, "settings_source": r.settings_source, "transition": r.transition,
+        "gap_s": r.gap_s, "count_in_bars": r.count_in_bars,
         "entry_count": r.entry_count, "duration_s": r.duration_s, "created_at": r.created_at, "updated_at": r.updated_at,
     })
 }
@@ -68,6 +77,10 @@ struct EntryRow {
     settings: Option<String>,
     transition: Option<String>,
     notes: String,
+    count_in_bars: Option<i16>,
+    count_in_beats: Option<i16>,
+    count_in_bpm: Option<f64>,
+    start_s: f64,
 }
 
 async fn owned(pool: &PgPool, user: Uuid, id: Uuid) -> AppResult<SetlistRow> {
@@ -85,7 +98,8 @@ async fn owned(pool: &PgPool, user: Uuid, id: Uuid) -> AppResult<SetlistRow> {
 async fn detail_json(st: &AppState, user: Uuid, id: Uuid) -> AppResult<Value> {
     let l = owned(&st.pool, user, id).await?;
     let entries: Vec<EntryRow> = sqlx::query_as(
-        "SELECT id, song_id, settings::text AS settings, transition, notes FROM setlist_entries \
+        "SELECT id, song_id, settings::text AS settings, transition, notes, count_in_bars, count_in_beats, \
+         count_in_bpm, start_s FROM setlist_entries \
          WHERE setlist_id = $1 ORDER BY position",
     )
     .bind(id)
@@ -105,7 +119,11 @@ async fn detail_json(st: &AppState, user: Uuid, id: Uuid) -> AppResult<Value> {
         .filter_map(|e| {
             let song = by_id.get(&e.song_id)?;
             let settings = e.settings.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok());
-            Some(json!({"id": e.id, "song": song, "settings": settings, "transition": e.transition, "notes": e.notes}))
+            Some(json!({
+                "id": e.id, "song": song, "settings": settings, "transition": e.transition, "notes": e.notes,
+                "count_in": {"bars": e.count_in_bars, "beats": e.count_in_beats, "bpm": e.count_in_bpm},
+                "start_s": e.start_s,
+            }))
         })
         .collect();
     Ok(json!({"setlist": setlist_json(&l), "entries": entries}))
@@ -127,6 +145,28 @@ fn check_choice(v: &str, allowed: &[&str], code: &'static str) -> AppResult<()> 
         Ok(())
     } else {
         Err(AppError::bad_request(code, format!("unknown value {v:?}")))
+    }
+}
+
+fn check_gap(gap: f64) -> AppResult<()> {
+    if gap.is_finite() && (0.0..=MAX_GAP_S).contains(&gap) {
+        Ok(())
+    } else {
+        Err(AppError::bad_request(
+            "invalid_gap",
+            "the gap between songs is 0 to 60 seconds",
+        ))
+    }
+}
+
+fn check_bars(bars: i16) -> AppResult<()> {
+    if (0..=MAX_COUNT_IN_BARS).contains(&bars) {
+        Ok(())
+    } else {
+        Err(AppError::bad_request(
+            "invalid_count_in",
+            "a count-in is 0 to 8 bars",
+        ))
     }
 }
 
@@ -193,6 +233,8 @@ struct CreateReq {
     name: String,
     settings_source: Option<String>,
     transition: Option<String>,
+    gap_s: Option<f64>,
+    count_in_bars: Option<i16>,
     #[serde(default)]
     song_ids: Vec<Uuid>,
 }
@@ -207,14 +249,23 @@ async fn create(
     check_choice(&source, &SOURCES, "invalid_settings_source")?;
     let transition = r.transition.unwrap_or_else(|| "stop".into());
     check_choice(&transition, &TRANSITIONS, "invalid_transition")?;
+    let gap = r.gap_s.unwrap_or(2.0);
+    check_gap(gap)?;
+    let bars = r.count_in_bars.unwrap_or(0);
+    check_bars(bars)?;
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO setlists (id, user_id, name, settings_source, transition) VALUES ($1, $2, $3, $4, $5)")
-        .bind(id)
-        .bind(u.id)
-        .bind(&name)
-        .bind(&source)
-        .bind(&transition)
-        .execute(&st.pool)
+    sqlx::query(
+        "INSERT INTO setlists (id, user_id, name, settings_source, transition, gap_s, count_in_bars) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(u.id)
+    .bind(&name)
+    .bind(&source)
+    .bind(&transition)
+    .bind(gap)
+    .bind(bars)
+    .execute(&st.pool)
         .await?;
     append(&st.pool, u.id, id, &r.song_ids).await?;
     Ok(Json(detail_json(&st, u.id, id).await?))
@@ -233,6 +284,8 @@ struct UpdateReq {
     name: Option<String>,
     settings_source: Option<String>,
     transition: Option<String>,
+    gap_s: Option<f64>,
+    count_in_bars: Option<i16>,
 }
 
 async fn update(
@@ -249,14 +302,23 @@ async fn update(
     if let Some(t) = &r.transition {
         check_choice(t, &TRANSITIONS, "invalid_transition")?;
     }
+    if let Some(g) = r.gap_s {
+        check_gap(g)?;
+    }
+    if let Some(b) = r.count_in_bars {
+        check_bars(b)?;
+    }
     sqlx::query(
         "UPDATE setlists SET name = COALESCE($2, name), settings_source = COALESCE($3, settings_source), \
-         transition = COALESCE($4, transition), updated_at = now() WHERE id = $1",
+         transition = COALESCE($4, transition), gap_s = COALESCE($5, gap_s), \
+         count_in_bars = COALESCE($6, count_in_bars), updated_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(name)
     .bind(r.settings_source)
     .bind(r.transition)
+    .bind(r.gap_s)
+    .bind(r.count_in_bars)
     .execute(&st.pool)
     .await?;
     Ok(Json(detail_json(&st, u.id, id).await?))
@@ -302,6 +364,35 @@ struct EntryReq {
     transition: Option<String>,
     #[serde(default)]
     notes: String,
+    /// Left out: the entry keeps its count-in (clients that predate it); given: replaces all three.
+    count_in: Option<CountInReq>,
+    /// Left out: the entry keeps its start.
+    start_s: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct CountInReq {
+    bars: Option<i16>,
+    beats: Option<i16>,
+    bpm: Option<f64>,
+}
+
+impl CountInReq {
+    fn check(&self) -> AppResult<()> {
+        let beats_ok = self
+            .beats
+            .is_none_or(|b| (1..=MAX_COUNT_IN_BEATS).contains(&b));
+        let bpm_ok = self
+            .bpm
+            .is_none_or(|b| b.is_finite() && (COUNT_IN_BPM.0..=COUNT_IN_BPM.1).contains(&b));
+        if !beats_ok || !bpm_ok {
+            return Err(AppError::bad_request(
+                "invalid_count_in",
+                "a count-in has 1 to 32 clicks a bar at 20 to 400 BPM",
+            ));
+        }
+        self.bars.map_or(Ok(()), check_bars)
+    }
 }
 
 #[derive(Deserialize)]
@@ -333,6 +424,15 @@ async fn replace_entries(
         if let Some(t) = &e.transition {
             check_choice(t, &TRANSITIONS, "invalid_transition")?;
         }
+        if let Some(c) = &e.count_in {
+            c.check()?;
+        }
+        if e.start_s.is_some_and(|s| !s.is_finite() || s < 0.0) {
+            return Err(AppError::bad_request(
+                "invalid_start",
+                "a song starts at 0 seconds or later",
+            ));
+        }
         if e.notes.chars().count() > MAX_NOTES {
             return Err(AppError::bad_request(
                 "invalid_notes",
@@ -349,14 +449,28 @@ async fn replace_entries(
         .await?;
     for (i, e) in r.entries.iter().enumerate() {
         sqlx::query(
-            "UPDATE setlist_entries SET position = $2, transition = $3, notes = $4 WHERE id = $1",
+            "UPDATE setlist_entries SET position = $2, transition = $3, notes = $4, \
+             start_s = COALESCE($5, start_s) WHERE id = $1",
         )
         .bind(e.id)
         .bind(i as i32)
         .bind(&e.transition)
         .bind(e.notes.trim())
+        .bind(e.start_s)
         .execute(&mut *tx)
         .await?;
+        if let Some(c) = &e.count_in {
+            sqlx::query(
+                "UPDATE setlist_entries SET count_in_bars = $2, count_in_beats = $3, count_in_bpm = $4 \
+                 WHERE id = $1",
+            )
+            .bind(e.id)
+            .bind(c.bars)
+            .bind(c.beats)
+            .bind(c.bpm)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     sqlx::query("UPDATE setlists SET updated_at = now() WHERE id = $1")
         .bind(id)
