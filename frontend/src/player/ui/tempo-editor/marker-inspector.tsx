@@ -9,7 +9,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 import { usePlayer } from "@/player/store"
 import {
-  canDeleteMarker, clampBpm, COMMON_SIGNATURES, DENOMINATORS, formatTimeSignature, isImplicitStart, markerNumber, MAX_NUM, parseTimeSignature,
+  canDeleteMarker, clampBpm, COMMON_SIGNATURES, DENOMINATORS, formatTimeSignature, isSongStart, MAX_NUM, parseTimeSignature,
   visibleMarkerCount, type TempoMarker, type TimeSignature,
 } from "@/player/tempo-map"
 import { formatBpm } from "@/player/ui/use-playhead-tempo"
@@ -181,19 +181,8 @@ export function TimeSignatureField({ value, onCommit, picker = true }: { value: 
   )
 }
 
-/**
- * Auto / Manual for a marker. The implicit start (the song's default, no marker yet) gets a plain "Set tempo" instead:
- * it makes the start manual, and so a marker the user can see.
- */
-function KindSwitch({ marker, index, large }: { marker: TempoMarker; index: number; large?: boolean }) {
-  const implicit = usePlayer((s) => isImplicitStart(s.markers, index))
-  if (implicit) {
-    return (
-      <Button variant="secondary" size={large ? "default" : "sm"} title="Set a fixed tempo from the start of the song" onClick={() => setKind(index, "manual")}>
-        Set tempo
-      </Button>
-    )
-  }
+/** Auto / Manual for a marker the user placed (the song's start has none: it always follows the detected beats). */
+function KindSwitch({ marker, index }: { marker: TempoMarker; index: number }) {
   return (
     <Tabs value={marker.kind} onValueChange={(v) => setKind(index, v as "auto" | "manual")}>
       <TabsList variant="pill" aria-label="Marker kind">
@@ -232,8 +221,8 @@ export function DesktopToolbar({ c }: { c: EditorControls }) {
       <MarkerCount markers={markers} index={i} />
       <Button variant="ghost" size="icon-sm" aria-label="Next marker" title={tip("Next marker", "Shift+N")} onClick={() => c.onLocate(1)}><ChevronRight /></Button>
       <ToolbarDivider />
-      {m && isImplicitStart(markers, i) && <span className="px-1 text-xs text-muted-foreground">Detected beats</span>}
-      {m && <KindSwitch marker={m} index={i} />}
+      {m && isSongStart(i) && <span className="px-1 text-xs text-muted-foreground">Detected beats</span>}
+      {m && !isSongStart(i) && <KindSwitch marker={m} index={i} />}
       {m?.kind === "manual" && (
         <>
           {/* Keyed by marker so a draft never carries over to (and commits into) the next marker during playback. */}
@@ -243,7 +232,7 @@ export function DesktopToolbar({ c }: { c: EditorControls }) {
           <Button variant="ghost" size="icon-sm" aria-label="Detected tempo" title="Detected tempo" disabled={!analysis} onClick={() => applyDetectedTempo(i)}><Sparkles /></Button>
         </>
       )}
-      <Button variant="ghost" size="icon-sm" aria-label="Delete marker" title={tip("Delete marker", "Del")} disabled={!canDeleteMarker(markers, i)} onClick={() => deleteMarker(i)}><Trash2 /></Button>
+      {!isSongStart(i) && <Button variant="ghost" size="icon-sm" aria-label="Delete marker" title={tip("Delete marker", "Del")} disabled={!canDeleteMarker(markers, i)} onClick={() => deleteMarker(i)}><Trash2 /></Button>}
       <div className="ml-auto flex items-center gap-0.5">
         <Button variant="secondary" size="icon-sm" aria-label="Add marker" title={tip("Add marker", "T")} onClick={c.onAdd}><Plus /></Button>
         <ToolbarDivider />
@@ -259,7 +248,10 @@ export function DesktopToolbar({ c }: { c: EditorControls }) {
   )
 }
 
-/** Phone tools for the workspace toolbar: markers either side, the one at the cursor (tap to edit), add, move here, undo. */
+/**
+ * Phone tools for the workspace toolbar: markers either side, the one at the cursor (tap to edit), add, move here, undo.
+ * Before the first marker the chip reads "Detected beats" and explains how to set a tempo.
+ */
 export function MobileToolbar({ c, onMoveHere }: { c: EditorControls; onMoveHere: () => void }) {
   const markers = usePlayer((s) => s.markers)
   const canUndo = usePlayer((s) => s.canUndo)
@@ -270,10 +262,10 @@ export function MobileToolbar({ c, onMoveHere }: { c: EditorControls; onMoveHere
     <Swap className="items-center gap-1">
       <Button variant="ghost" size="icon-lg" aria-label="Previous marker" onClick={() => c.onLocate(-1)}><ChevronLeft /></Button>
       {m && (
-        <MarkerDrawer index={i} marker={m}>
-          <Button variant="chip" className="min-w-0 flex-1" aria-label={isImplicitStart(markers, i) ? "Set tempo (now following the detected beats)" : `Edit marker ${markerNumber(markers, i)}: ${flagLabel(m)}`}>
+        <MarkerDrawer index={i} marker={m} onAdd={c.onAdd}>
+          <Button variant="chip" className="min-w-0 flex-1" aria-label={isSongStart(i) ? "Detected beats: how to set a tempo" : `Edit marker ${i}: ${flagLabel(m)}`}>
             <span className={cn("size-2 shrink-0 rounded-full", m.kind === "manual" ? "bg-primary" : "bg-muted-foreground")} />
-            <span className="truncate">{isImplicitStart(markers, i) ? "Set tempo" : flagLabel(m)}</span>
+            <span className="truncate">{isSongStart(i) ? "Detected beats" : flagLabel(m)}</span>
           </Button>
         </MarkerDrawer>
       )}
@@ -285,20 +277,27 @@ export function MobileToolbar({ c, onMoveHere }: { c: EditorControls; onMoveHere
   )
 }
 
-/** Marker editor in a panel (a bottom sheet on phones): kind, BPM (−/+ by 1 and 0.1, tap tempo), meter, nudge, detected tempo, delete. */
-function MarkerDrawer({ index, marker: m, children }: { index: number; marker: TempoMarker; children: React.ReactElement }) {
+/**
+ * Marker editor in a panel (a bottom sheet on phones): kind, BPM (−/+ by 1 and 0.1, tap tempo), meter, nudge, detected
+ * tempo, delete. For the song's start, which is not a marker to edit, it explains how to set a tempo instead.
+ */
+function MarkerDrawer({ index, marker: m, onAdd, children }: { index: number; marker: TempoMarker; onAdd: () => void; children: React.ReactElement }) {
   const analysis = usePlayer((s) => s.analysis)
-  const implicit = usePlayer((s) => isImplicitStart(s.markers, index))
   const deletable = usePlayer((s) => canDeleteMarker(s.markers, index))
   const [open, setOpen] = useState(false)
   const nudge = (dir: -1 | 1) => nudgeMarker(index, dir, 0.005)
-  if (implicit) {
+  if (isSongStart(index)) {
     return (
       <ResponsivePanel title="Tempo" open={open} onOpenChange={setOpen} trigger={children}>
         <p className="text-center text-sm text-muted-foreground">
-          The beats come from the song itself. Set a fixed tempo to choose the BPM and time signature yourself, or add a marker where the tempo changes.
+          The beats come from the song itself. To set the BPM and time signature yourself, add a marker where that tempo starts: on the first downbeat to cover the whole song.
         </p>
-        <div className="flex justify-center"><KindSwitch marker={m} index={index} large /></div>
+        <div className="flex justify-center">
+          <Button variant="secondary" onClick={() => {
+            onAdd()
+            setOpen(false)
+          }}><Plus />Add a marker here</Button>
+        </div>
       </ResponsivePanel>
     )
   }
@@ -330,8 +329,8 @@ function MarkerDrawer({ index, marker: m, children }: { index: number; marker: T
         </>
       )}
       <Row>
-        <Button variant="secondary" size="icon-lg" aria-label="Nudge earlier" disabled={index === 0} onClick={() => nudge(-1)}><ChevronLeft /></Button>
-        <Button variant="secondary" size="icon-lg" aria-label="Nudge later" disabled={index === 0} onClick={() => nudge(1)}><ChevronRight /></Button>
+        <Button variant="secondary" size="icon-lg" aria-label="Nudge earlier" onClick={() => nudge(-1)}><ChevronLeft /></Button>
+        <Button variant="secondary" size="icon-lg" aria-label="Nudge later" onClick={() => nudge(1)}><ChevronRight /></Button>
         {m.kind === "manual" && <Button variant="secondary" size="icon-lg" aria-label="Detected tempo" disabled={!analysis} onClick={() => applyDetectedTempo(index)}><Sparkles /></Button>}
       </Row>
     </ResponsivePanel>
@@ -340,9 +339,8 @@ function MarkerDrawer({ index, marker: m, children }: { index: number; marker: T
 
 /** "2/5" for the marker being edited; "–/5" while the playhead is before the first marker the user placed; nothing without markers. */
 function MarkerCount({ markers, index }: { markers: TempoMarker[]; index: number }) {
-  const n = markerNumber(markers, index)
   if (!visibleMarkerCount(markers)) return null
-  return <span className="min-w-8 text-center text-xs text-muted-foreground tabular-nums">{n ? n : "–"}/{visibleMarkerCount(markers)}</span>
+  return <span className="min-w-8 text-center text-xs text-muted-foreground tabular-nums">{isSongStart(index) ? "–" : index}/{visibleMarkerCount(markers)}</span>
 }
 
 /** Where a marker sits, to the millisecond: "1:04.250". */

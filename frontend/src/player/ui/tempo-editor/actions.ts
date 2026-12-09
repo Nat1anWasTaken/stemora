@@ -34,6 +34,18 @@ export function addMarker(t: number, kind: "auto" | "manual" = "manual"): number
   return r.index
 }
 
+/**
+ * Adds a manual marker at the playhead and seeks onto it when it landed after the playhead (a marker cannot sit on the
+ * song's start, so one added at 0:00 goes just after it), so the marker under the playhead is the new one.
+ */
+export function addMarkerAtPlayhead(): number | false {
+  const i = addMarker(getPosition())
+  if (i === false) return false
+  const { markers, seek } = st()
+  if (markerIndexAt(markers, getPosition()) !== i) seek(markers[i].time)
+  return i
+}
+
 export function moveMarkerTo(i: number, t: number): boolean {
   const { markers, duration } = st()
   return commit(moveMarker(markers, i, t, duration), markers)
@@ -49,11 +61,14 @@ export function deleteMarker(i: number): boolean {
   return commit(removeMarker(markers, i, duration), markers)
 }
 
-/** Switches a marker between auto and manual (a new manual marker starts from the detected tempo of its segment). */
+/**
+ * Switches a marker between auto and manual (a new manual marker starts from the detected tempo of its segment). The
+ * song's start stays auto.
+ */
 export function setKind(i: number, kind: "auto" | "manual"): boolean {
   const { markers, analysis, duration } = st()
   const m = markers[i]
-  if (!m || m.kind === kind) return false
+  if (i <= 0 || !m || m.kind === kind) return false
   if (kind === "auto") return replaceMarker(i, { time: m.time, kind })
   const end = markers[i + 1]?.time ?? duration
   return replaceMarker(i, { time: m.time, kind, ...(detectedTempo(analysis, m.time, end) ?? { bpm: 120, num: 4, den: 4 }) })

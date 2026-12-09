@@ -3,11 +3,12 @@ import { lastAtOrBefore, type Analysis } from "@/player/analysis"
 /**
  * Tempo map: markers along the song that decide where the beats are. A manual marker lays a fixed grid (BPM counted
  * in the time signature's denominator note, so 6/8 at 120 is 120 eighths a minute); an auto marker hands the beats
- * back to the detected ones. Every marker starts a new bar. The first marker sits at 0:00 and always exists.
+ * back to the detected ones. Every marker starts a new bar.
  *
- * While that first marker is auto it is the song's default, not something the user placed: the UI does not show it
- * as a marker (see `isImplicitStart`). Making it manual (adding a marker at 0:00) shows it; deleting it makes it
- * auto again.
+ * The first marker is the song's start: always an auto marker at 0:00, there so every moment of the song has a
+ * marker to play from. It is not the user's: the UI never shows, selects or changes it (see `isSongStart`), and every
+ * marker the user places comes after it, where it can be moved and deleted. Older maps could make the start manual;
+ * `normalizeMarkers` moves such a marker off 0:00 (see `liftStart`).
  *
  * A marker right after a manual marker is locked to that marker's grid: it sits a whole number of beats after it, so
  * changing or moving the manual marker moves it too (and whatever is locked to it in turn). A marker after an auto
@@ -41,6 +42,7 @@ const EDGE_SHARE = 0.4
 const MAX_BAR_BEATS = 16
 
 export const defaultMarkers = (): TempoMarker[] => [{ time: 0, kind: "auto" }]
+const songStart = (): AutoMarker => ({ time: 0, kind: "auto" })
 
 export const beatLength = (m: ManualMarker) => 60 / m.bpm
 const roundBpm = (bpm: number) => Math.round(bpm * 100) / 100
@@ -98,22 +100,38 @@ export const removeSubdivision = (p: ClickPattern, beat: number | "all"): ClickP
 export const storedPattern = (p: ClickPattern): ClickPattern | undefined =>
   JSON.stringify(p) === JSON.stringify(defaultPattern(p.length)) ? undefined : p
 
-/** Sorted, one marker per time, the first at 0:00, locked markers exactly on their grid, nothing past `duration`. */
+/**
+ * A manual marker an older map put on the song's start, moved off it onto its own grid: to its second downbeat (one bar
+ * in) so the bars stay where they were, or one beat in when the next marker comes sooner. Null when neither fits.
+ */
+function liftStart(m: ManualMarker, next: number | undefined): ManualMarker | null {
+  const len = beatLength(m)
+  const time = [m.num * len, len].find((t) => next === undefined || next - t >= MIN_GAP)
+  return time === undefined ? null : { ...m, time }
+}
+
+/**
+ * Sorted, one marker per time, the song's start (auto, 0:00) first, locked markers exactly on their grid, nothing past
+ * `duration`.
+ */
 export function normalizeMarkers(list: unknown, duration = Infinity): TempoMarker[] {
   const parsed = (Array.isArray(list) ? list : []).map(parseMarker).filter((m): m is TempoMarker => !!m).sort((a, b) => a.time - b.time)
-  const out: TempoMarker[] = []
+  const first = parsed[0]
+  if (first?.kind === "manual" && first.time < MIN_GAP) {
+    const lifted = liftStart(first, parsed.find((m) => m.time >= MIN_GAP)?.time)
+    if (lifted) parsed[0] = lifted
+    else parsed.shift()
+  }
+  const out: TempoMarker[] = [songStart()]
   for (const m of parsed) {
-    if (out.length === 0) {
-      out.push(m.time < MIN_GAP ? { ...m, time: 0 } : { time: 0, kind: "auto" })
-      if (m.time < MIN_GAP) continue
-    }
+    if (m.time < MIN_GAP) continue
     const prev = out[out.length - 1]
     let time = m.time
     if (prev.kind === "manual") time = prev.time + Math.max(1, Math.round((time - prev.time) / beatLength(prev))) * beatLength(prev)
     if (time - prev.time < MIN_GAP || time >= duration) continue
     out.push({ ...m, time })
   }
-  return out.length ? out : defaultMarkers()
+  return out
 }
 
 /** A marker in a chain: `beats` is its offset from a manual predecessor, null when free, "relock" to recompute it. */
@@ -125,12 +143,12 @@ const toAnchors = (ms: TempoMarker[]): Anchor[] =>
     return { m, beats: prev?.kind === "manual" ? Math.max(1, Math.round((m.time - prev.time) / beatLength(prev))) : null }
   })
 
-/** Lays the chain out again from the first marker; null when markers would cross or leave the song. */
+/** Lays the chain out again from the song's start; null when markers would cross or leave the song. */
 function fromAnchors(anchors: Anchor[], duration: number): TempoMarker[] | null {
   const out: TempoMarker[] = []
   for (const [i, a] of anchors.entries()) {
     if (i === 0) {
-      out.push({ ...a.m, time: 0 })
+      out.push(songStart())
       continue
     }
     const prev = out[i - 1]
@@ -155,29 +173,22 @@ export function snapTime(markers: TempoMarker[], t: number): number {
   return prev.time + Math.max(1, Math.round((t - prev.time) / len)) * len
 }
 
-/** Whether the marker at `index` is the auto marker at 0:00 every song has: the default, shown as no marker at all. */
-export const isImplicitStart = (markers: TempoMarker[], index: number) => index === 0 && markers[0]?.kind === "auto"
+/** Whether the marker at `index` is the song's start: the auto marker at 0:00 every song has, shown as no marker at all. */
+export const isSongStart = (index: number) => index === 0
 
-/** How many markers the user sees (the implicit start is not one). */
-export const visibleMarkerCount = (markers: TempoMarker[]) => markers.length - (isImplicitStart(markers, 0) ? 1 : 0)
+/** How many markers the user sees (the song's start is not one). */
+export const visibleMarkerCount = (markers: TempoMarker[]) => Math.max(0, markers.length - 1)
 
-/** 1-based number of the marker at `index` as the user sees it, or 0 for the implicit start. */
-export const markerNumber = (markers: TempoMarker[], index: number) => (isImplicitStart(markers, 0) ? index : index + 1)
-
-/** Whether the marker at `index` can be deleted: any but the first; the first only when manual (it turns auto again). */
-export const canDeleteMarker = (markers: TempoMarker[], index: number) => index > 0 ? index < markers.length : markers[0]?.kind === "manual"
+/** Whether the marker at `index` is one the user placed (and so can edit, move and delete): any but the song's start. */
+export const canDeleteMarker = (markers: TempoMarker[], index: number) => index > 0 && index < markers.length
 
 /** Whether the marker at `index` is locked to a manual marker's grid (moves a beat at a time). */
 export const isLocked = (markers: TempoMarker[], index: number) => index > 0 && markers[index - 1].kind === "manual"
 
 /** Adds `marker` at its (snapped) time; returns the new list and its index, or null if it does not fit. */
 export function insertMarker(markers: TempoMarker[], marker: TempoMarker, duration = Infinity): { markers: TempoMarker[]; index: number } | null {
-  const time = snapTime(markers, marker.time)
-  // A manual marker at 0:00 takes the place of the implicit start.
-  if (time < MIN_GAP && marker.kind === "manual" && isImplicitStart(markers, 0)) {
-    const out = updateMarker(markers, 0, { ...marker, time: 0 }, duration)
-    return out ? { markers: out, index: 0 } : null
-  }
+  // The song's start is not the user's: a marker added at 0:00 goes just after it.
+  const time = Math.max(MIN_GAP, snapTime(markers, marker.time))
   const index = lastAtOrBefore(markers.map((m) => m.time), time) + 1
   if (index === 0) return null
   const anchors = toAnchors(markers)
@@ -198,9 +209,9 @@ export function moveMarker(markers: TempoMarker[], index: number, t: number, dur
   return fromAnchors(anchors, duration)
 }
 
-/** Changes the marker at `index` (kind, BPM, meter); markers locked to it move with its new grid. */
+/** Changes the marker at `index` (kind, BPM, meter); markers locked to it move with its new grid. Not the song's start. */
 export function updateMarker(markers: TempoMarker[], index: number, next: TempoMarker, duration = Infinity): TempoMarker[] | null {
-  if (index < 0 || index >= markers.length) return null
+  if (index <= 0 || index >= markers.length) return null
   const anchors = toAnchors(markers)
   const before = markers[index]
   anchors[index].m = { ...next, time: before.time }
@@ -209,11 +220,9 @@ export function updateMarker(markers: TempoMarker[], index: number, next: TempoM
   return fromAnchors(anchors, duration)
 }
 
-/** Removes the marker at `index` (the first only turns auto); the next marker locks to the grid before it, if any. */
+/** Removes the marker at `index` (never the song's start); the next marker locks to the grid before it, if any. */
 export function removeMarker(markers: TempoMarker[], index: number, duration = Infinity): TempoMarker[] | null {
-  // The first marker cannot go; deleting a manual one hands the start back to the detected beats.
-  if (index === 0) return markers[0]?.kind === "manual" ? updateMarker(markers, 0, { time: 0, kind: "auto" }, duration) : null
-  if (index < 0 || index >= markers.length) return null
+  if (index <= 0 || index >= markers.length) return null
   const anchors = toAnchors(markers)
   anchors.splice(index, 1)
   if (anchors[index]) anchors[index].beats = "relock"

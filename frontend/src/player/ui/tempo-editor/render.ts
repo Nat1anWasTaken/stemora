@@ -1,7 +1,7 @@
 import { STEM_NAMES } from "@/player/mixer"
 import type { Peaks } from "@/player/peaks"
 import { lastAtOrBefore } from "@/player/analysis"
-import { isImplicitStart, visibleMarkerCount, type BeatGrid, type TempoMarker } from "@/player/tempo-map"
+import { isSongStart, visibleMarkerCount, type BeatGrid, type TempoMarker } from "@/player/tempo-map"
 import { formatBpm } from "@/player/ui/use-playhead-tempo"
 import { rangeOf, type Wave } from "@/player/waveform-data"
 import { timeToX, xToTime, type Viewport } from "@/player/ui/tempo-editor/viewport"
@@ -240,9 +240,9 @@ function drawMarkers(ctx: CanvasRenderingContext2D, s: Scene, c: Colors): FlagBo
   ctx.font = FONT
   ctx.textBaseline = "middle"
   ctx.textAlign = "left"
-  // The auto marker at 0:00 is the song's default, not a marker the user placed: no flag for it.
-  const order = markers.map((_, i) => i).filter((i) => i !== s.selected && !isImplicitStart(markers, i))
-  if (s.selected !== null && markers[s.selected] && !isImplicitStart(markers, s.selected)) order.push(s.selected)
+  // The auto marker at 0:00 is the song's start, not a marker the user placed: no flag for it.
+  const order = markers.map((_, i) => i).filter((i) => i !== s.selected && !isSongStart(i))
+  if (s.selected !== null && markers[s.selected] && !isSongStart(s.selected)) order.push(s.selected)
   const y = RULER_H + (TEMPO_H - FLAG_H) / 2
   if (visibleMarkerCount(markers) === 0) {
     ctx.fillStyle = c.muted
