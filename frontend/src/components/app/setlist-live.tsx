@@ -10,16 +10,16 @@ import { api, type CountIn, type Setlist, type SetlistDetail, type SetlistEntry,
 import { formatClock } from "@/lib/format"
 import { keys, useSetlistActions } from "@/lib/queries"
 import { fetchAnalysis } from "@/player/analysis"
-import {
-  COUNT_IN_BPM, countInPlan, DEFAULT_GAP, describeCountIn, formatSeconds, MAX_COUNT_IN_BARS, MAX_COUNT_IN_BEATS, MAX_GAP, startOptions,
-} from "@/player/count-in"
+import { DEFAULT_GAP, formatSeconds, MAX_COUNT_IN_BARS, MAX_GAP, NO_COUNT_IN, startOptions } from "@/player/count-in"
+import { parseSettings } from "@/player/settings"
 import { buildGrid, defaultMarkers, normalizeMarkers } from "@/player/tempo-map"
 import { offlineDetail } from "@/player/offline"
+import { CountInFields } from "@/player/ui/count-in-fields"
 import { SOURCE_LABEL } from "@/player/ui/settings-source"
 
 /**
- * Playing a setlist live (docs/playback.md): what happens between songs (the gap, the count-in) and how each song comes
- * in (its count-in and where it starts). Shared by the setlist page and Stage view.
+ * Playing a setlist live (docs/playback.md): what happens between songs (the gap) and how each song comes in (where it
+ * starts, and its count-in, which is part of its settings set). Shared by the setlist page and Stage view.
  */
 
 export const TRANSITION_LABEL: Record<Transition, string> = { continue: "Play the next song", stop: "Wait for Play" }
@@ -28,7 +28,6 @@ const SOURCE_OPTIONS = (["setlist", "song", "listening"] as const).map((v) => ({
 
 const bars = (n: number) => `${n} ${n === 1 ? "bar" : "bars"}`
 export const gapOf = (l: Setlist) => l.gap_s ?? DEFAULT_GAP
-export const countInBarsOf = (l: Setlist) => l.count_in_bars ?? 0
 
 /** "Plays on after 2.0 s" / "Waits for Play": what follows a song, with the exact gap. */
 export function describeTransition(t: Transition, l: Setlist) {
@@ -37,22 +36,32 @@ export function describeTransition(t: Transition, l: Setlist) {
   return gap > 0 ? `Plays on after ${formatSeconds(gap)}` : "Plays straight on"
 }
 
-/** The setlist's line under its name: songs and length, then how it plays. */
-export function describeSetlist(l: Setlist) {
-  const n = countInBarsOf(l)
-  return [describeTransition(l.transition, l), n > 0 ? `${bars(n)} count-in` : "No count-in"].join(" · ")
+/** The setlist's line under its name: how it plays. */
+export const describeSetlist = (l: Setlist) => describeTransition(l.transition, l)
+
+/**
+ * The count-in bars the setlist's songs share, or null when they differ. Entries without a set of their own (they play
+ * with their song's) are left out: the setlist does not know their count-in.
+ */
+export function sharedCountInBars(d: SetlistDetail): number | null {
+  const all = d.entries.flatMap((e) => (e.settings ? [e.settings.count_in?.bars ?? 0] : []))
+  if (all.length === 0) return 0
+  return all.every((b) => b === all[0]) ? all[0] : null
 }
 
 /**
  * The setlist's settings: where the player takes settings from, what happens after each song, the exact silence between
- * songs that play on and the count-in bars. Changes are heard at once (Up Next follows the setlist being played).
+ * songs that play on, and every song's count-in at once (with Setlist settings; otherwise each song's set has its own).
+ * Changes are heard at once (Up Next and the player follow the setlist being played).
  */
 export function SetlistSettingsPanel({ d, trigger }: { d: SetlistDetail; trigger: ReactElement }) {
-  const { update } = useSetlistActions()
+  const { update, countIn } = useSetlistActions()
   const l = d.setlist
   const id = l.id
   const gap = gapOf(l)
-  const countIn = countInBarsOf(l)
+  const shared = sharedCountInBars(d)
+  const shown = shared ?? d.entries.find((e) => e.settings)?.settings?.count_in?.bars ?? 0
+  const own = l.settings_source === "setlist"
   const choice = (title: string, value: string, options: readonly { value: string; label: string }[], onValueChange: (v: string) => void) => (
     <ActionMenu
       title={title}
@@ -67,13 +76,21 @@ export function SetlistSettingsPanel({ d, trigger }: { d: SetlistDetail; trigger
       <PanelSetting label="Gap between songs">
         <NumberStepper label="Gap between songs" value={gap} min={0} max={MAX_GAP} step={0.5} decimals={1} unit="s" onChange={(v) => update.mutate({ id, gap_s: v })} />
       </PanelSetting>
-      <PanelSetting label="Count-in">
-        <NumberStepper label="Count-in bars" value={countIn} min={0} max={MAX_COUNT_IN_BARS} step={1} zero="Off" unit={countIn === 1 ? "bar" : "bars"} onChange={(v) => update.mutate({ id, count_in_bars: v })} />
-      </PanelSetting>
+      {own && (
+        <PanelSetting label="Count-in, every song">
+          <NumberStepper label="Count-in bars for every song" value={shown} min={0} max={MAX_COUNT_IN_BARS} step={1} zero="Off" unit={shown === 1 ? "bar" : "bars"} derived={shared === null} onChange={(v) => countIn.mutate({ id, bars: v })} />
+        </PanelSetting>
+      )}
       <p className="text-sm text-muted-foreground" aria-live="polite">
         {l.transition === "continue"
-          ? `When a song ends, ${gap > 0 ? `${formatSeconds(gap)} of silence, then ` : ""}${countIn > 0 ? `a ${bars(countIn)} count-in, then ` : ""}the next song starts. Each song's own count-in and start are in its menu.`
-          : `When a song ends, the next one is ready and waits for Play${countIn > 0 ? `, then counts in ${bars(countIn)}` : ""}. The gap applies to songs set to play on.`}
+          ? `When a song ends, ${gap > 0 ? `${formatSeconds(gap)} of silence, then ` : ""}the next song starts, after its count-in.`
+          : "When a song ends, the next one is ready and waits for Play, then counts in."}
+        {" "}
+        {own
+          ? shared === null
+            ? "The songs count in differently: changing the count-in here sets them all; each one's clicks a bar and tempo stay."
+            : "A song's own count-in is in the player's Metronome, under Count-in."
+          : `With ${SOURCE_LABEL[l.settings_source]}, each song counts in as that set says: change it in the player's Metronome, under Count-in.`}
       </p>
     </ResponsivePanel>
   )
@@ -86,29 +103,28 @@ function entrySpeed(l: Setlist, e: SetlistEntry, songSpeed: number | undefined) 
   return 1
 }
 
-/** "Count-in 2 bars · from 0:32", for the entry's line; empty when it has neither. */
+/** "from 0:32 · 2 bars count-in", for the entry's line; empty when it has neither. */
 export function describeEntrance(l: Setlist, e: SetlistEntry) {
-  const n = e.count_in?.bars ?? countInBarsOf(l)
-  const own = e.count_in && (e.count_in.bars !== null || e.count_in.beats !== null || e.count_in.bpm !== null)
+  const n = l.settings_source === "setlist" ? (e.settings?.count_in?.bars ?? 0) : 0
+  const bpm = e.settings?.count_in?.bpm
   return [
     (e.start_s ?? 0) > 0 ? `from ${formatClock(e.start_s)}` : null,
-    own ? (n > 0 ? `${bars(n)} count-in${e.count_in.bpm ? ` at ${Math.round(e.count_in.bpm)}` : ""}` : "no count-in") : null,
+    n > 0 ? `${bars(n)} count-in${bpm ? ` at ${Math.round(bpm)}` : ""}` : null,
   ].filter(Boolean).join(" · ")
 }
 
 /**
- * One song's count-in and start in a setlist: where it comes in (the beginning or a tempo marker), how many bars of
- * count-in (the setlist's unless set), how many clicks a bar and how fast (the song's where it starts unless set). The
- * song's own values are worked out from its tempo map, so what the count-in will be is shown exactly.
+ * One song's start and count-in in a setlist: where it comes in (the beginning or a tempo marker) and, with Setlist
+ * settings, its count-in (part of the entry's settings set). `count_in` is saved as null when it was not changed.
  */
 export function EntranceDialog({ d, e, open, onOpenChange, onSave }: {
   d: SetlistDetail
   e: SetlistEntry
   open: boolean
   onOpenChange: (o: boolean) => void
-  onSave: (v: { count_in: CountIn; start_s: number }) => void
+  onSave: (v: { count_in: CountIn | null; start_s: number }) => void
 }) {
-  const [draft, setDraft] = useState<{ count_in: CountIn; start_s: number }>({ count_in: e.count_in, start_s: e.start_s })
+  const [draft, setDraft] = useState<{ count_in: CountIn | null; start_s: number }>({ count_in: null, start_s: e.start_s })
   // The song's details (its tempo map), the copy kept offline when there is no network.
   const song = useQuery({
     queryKey: keys.song(e.song.id),
@@ -119,7 +135,7 @@ export function EntranceDialog({ d, e, open, onOpenChange, onSave }: {
   const analysisUrl = song.data?.analysis_url ?? null
   const analysis = useQuery({ queryKey: ["analysis", e.song.id, analysisUrl], queryFn: () => fetchAnalysis(analysisUrl!), enabled: open && !!analysisUrl, staleTime: Infinity })
   const reset = (o: boolean) => {
-    if (o) setDraft({ count_in: e.count_in, start_s: e.start_s })
+    if (o) setDraft({ count_in: null, start_s: e.start_s })
     onOpenChange(o)
   }
 
@@ -128,21 +144,15 @@ export function EntranceDialog({ d, e, open, onOpenChange, onSave }: {
   const grid = buildGrid(markers, analysis.data ?? null, Number.isFinite(duration) ? duration : 0)
   const options = startOptions(markers, grid, analysis.data?.sections ?? [], formatClock)
   const speed = entrySpeed(d.setlist, e, song.data?.settings?.speed)
-  const setlistBars = countInBarsOf(d.setlist)
-  const ci = draft.count_in
-  const barCount = ci.bars ?? setlistBars
-  // What the song itself gives where it starts (one bar asked for, to read its meter and tempo).
-  const fromSong = countInPlan(grid, draft.start_s, speed, { bars: 1, beats: null, bpm: null })
-  const plan = barCount > 0 ? countInPlan(grid, draft.start_s, speed, { bars: barCount, beats: ci.beats, bpm: ci.bpm }) : null
-  const set = (p: Partial<CountIn>) => setDraft((x) => ({ ...x, count_in: { ...x.count_in, ...p } }))
+  const own = d.setlist.settings_source === "setlist"
+  // An entry without a set of its own plays with its song's, count-in included.
+  const countIn = draft.count_in ?? (e.settings ? parseSettings(e.settings).count_in : song.data?.settings ? parseSettings(song.data.settings).count_in : NO_COUNT_IN)
   const loading = song.isLoading || (!!analysisUrl && analysis.isLoading)
   const startKnown = options.some((o) => Math.abs(o.time - draft.start_s) < 0.005)
 
-  const resetLink = (label: string, onClick: () => void) => <Button variant="link" size="inline" onClick={onClick}>{label}</Button>
-
   return (
     <ResponsiveDialog
-      title="Count-in and start"
+      title={own ? "Start and count-in" : "Start"}
       description={e.song.title}
       open={open}
       onOpenChange={reset}
@@ -178,44 +188,23 @@ export function EntranceDialog({ d, e, open, onOpenChange, onSave }: {
                 <span className="text-xs text-muted-foreground">No marker there any more: pick one above</span>
               </Button>
             )}
-            {options.length === 1 && <p className="text-xs text-muted-foreground">Add tempo markers in the player's Tempo view to start from them.</p>}
+            <p className="text-xs text-muted-foreground">
+              {options.length === 1 ? "Add tempo markers in the player's Tempo view to start from them. " : ""}
+              While this song plays, a marker picked in the Tempo view can also be made its start there.
+            </p>
           </div>
         )}
       </section>
 
       <section className="flex flex-col gap-3 border-t border-border pt-3" aria-labelledby="entrance-count-in">
         <h3 id="entrance-count-in" className="text-sm font-semibold">Count-in</h3>
-        <PanelSetting label="Bars">
-          <div className="flex flex-col items-end gap-1">
-            <NumberStepper label="Count-in bars" value={barCount} min={0} max={MAX_COUNT_IN_BARS} step={1} zero="Off" unit={barCount === 1 ? "bar" : "bars"} derived={ci.bars === null} onChange={(v) => set({ bars: v })} />
-            {ci.bars === null ? <span className="text-xs text-muted-foreground">The setlist's</span> : resetLink(`Use the setlist's (${setlistBars ? bars(setlistBars) : "off"})`, () => set({ bars: null }))}
-          </div>
-        </PanelSetting>
-        {barCount > 0 && (
-          <>
-            <PanelSetting label="Clicks a bar">
-              <div className="flex flex-col items-end gap-1">
-                <NumberStepper label="Clicks a bar" value={ci.beats ?? fromSong?.beats ?? 4} min={1} max={MAX_COUNT_IN_BEATS} step={1} derived={ci.beats === null} onChange={(v) => set({ beats: v })} />
-                {ci.beats === null ? <span className="text-xs text-muted-foreground">{fromSong ? "The song's meter" : "No meter in the song here"}</span> : resetLink("Use the song's", () => set({ beats: null }))}
-              </div>
-            </PanelSetting>
-            <PanelSetting label="Tempo">
-              <div className="flex flex-col items-end gap-1">
-                <NumberStepper label="Count-in tempo" value={ci.bpm ?? Math.round(fromSong?.bpm ?? 120)} min={COUNT_IN_BPM.min} max={COUNT_IN_BPM.max} step={1} unit="BPM" derived={ci.bpm === null} onChange={(v) => set({ bpm: v })} />
-                {ci.bpm === null
-                  ? <span className="text-xs text-muted-foreground">{fromSong ? `The song's${speed !== 1 ? `, at ${Math.round(speed * 100)}% speed` : ""}` : "No tempo in the song here"}</span>
-                  : resetLink("Use the song's", () => set({ bpm: null }))}
-              </div>
-            </PanelSetting>
-          </>
+        {own ? (
+          <CountInFields value={countIn} onChange={(c) => setDraft((x) => ({ ...x, count_in: c }))} grid={grid} pos={draft.start_s} speed={speed} />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            This setlist plays with {SOURCE_LABEL[d.setlist.settings_source]}, so the song counts in as that set says: change it in the player's Metronome, under Count-in.
+          </p>
         )}
-        <p className="text-sm" aria-live="polite">
-          {barCount === 0
-            ? "No count-in: the song starts at once."
-            : plan
-              ? <><span className="font-semibold">{describeCountIn(plan)}</span> <span className="text-muted-foreground">· {formatSeconds(plan.seconds)} before the song</span></>
-              : <span className="text-muted-foreground">The song has no beat grid here: set the clicks a bar and the tempo.</span>}
-        </p>
       </section>
     </ResponsiveDialog>
   )

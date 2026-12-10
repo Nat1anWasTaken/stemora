@@ -25,7 +25,9 @@ async fn listening(State(st): State<AppState>, AuthUser(u): AuthUser) -> AppResu
             .bind(u.id)
             .fetch_one(&st.pool)
             .await?;
-    let s = raw.and_then(|r| serde_json::from_str::<Value>(&r).ok());
+    let s = raw
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+        .map(|v| settings::normalize(&v));
     Ok(Json(json!({ "settings": s })))
 }
 

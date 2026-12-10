@@ -72,7 +72,11 @@ type PlaybackSettings = { mixer: { volumes: Record<StemName, number> /* 0..1 */;
                           speed: number /* multiplier 0.5..1.5 */; semitones: number /* integer -12..12, relative to the original */;
                           key_enabled: boolean /* false: play the original key, keeping semitones */;
                           transposed: StemName[] /* stems that follow the key; default vocals, bass, other */;
-                          metronome: boolean; click_sound: string /* id, [a-z0-9_-]{1,64}, default "classic" */ }
+                          metronome: boolean; click_sound: string /* id, [a-z0-9_-]{1,64}, default "classic" */;
+                          count_in: CountIn /* clicks before a song starts; default {bars: 0, beats: null, bpm: null} */ }
+type CountIn = { bars: number /* 0..8, 0 = none */;
+                 beats: number | null /* clicks a bar, 1..32; null = the song's meter in the bar it starts in */;
+                 bpm: number | null /* 20..400, as heard; null = the song's tempo in the bar it starts in, at the set's speed */ }
 type TempoMarker = { time: number /* seconds */; kind: "auto" }
                  | { time: number; kind: "manual"; bpm: number /* 20..400, 0.01 steps, in `den` notes: 6/8 at 120 = 120 eighths a minute */;
                      num: number /* 1..32 */; den: 2 | 4 | 8 | 16;
@@ -81,14 +85,10 @@ type Usage = { used_bytes: number; quota_bytes: number }
 type Setlist = { id: string; name: string; settings_source: "song" | "setlist" | "listening" /* where the player takes settings from when it is played */;
                  transition: "continue" | "stop" /* after a song: play the next one, or load it and wait */;
                  gap_s: number /* 0..60, seconds of silence between a song's end and the next song's count-in (or first note) when it plays on */;
-                 count_in_bars: number /* 0..8 bars of count-in before each song; 0 = none */;
                  entry_count: number; duration_s: number | null /* sum of the songs' lengths */; created_at: string; updated_at: string }
 type SetlistEntry = { id: string; song: Song; settings: PlaybackSettings | null /* copy of the song's when added, then edited here; null when the song had none */;
                       transition: "continue" | "stop" | null /* null = the setlist's */; notes: string;
-                      count_in: CountIn; start_s: number /* where the song starts, in song seconds (a tempo marker picked in the app); 0 = the beginning */ }
-type CountIn = { bars: number | null /* 0..8, null = the setlist's count_in_bars */;
-                 beats: number | null /* clicks a bar, 1..32; null = the song's meter in the bar it starts in */;
-                 bpm: number | null /* 20..400, as heard; null = the song's tempo in the bar it starts in, at the entry's speed */ }
+                      start_s: number /* where the song starts, in song seconds (a tempo marker picked in the app); 0 = the beginning */ }
 type SetlistDetail = { setlist: Setlist; entries: SetlistEntry[] /* in order */ }
 ```
 Auth:
@@ -121,7 +121,7 @@ Songs (auth required, scoped to the session user; other users' ids return 404):
 - `GET /api/songs/{id}` -> SongDetail (stems/peaks_url only when ready; presigned URLs valid 1h)
 - `PUT /api/songs/{id}/drum-breaks` `{times:number[]}` -> `{times:number[]}`. Replaces the song's drum-notation line breaks: the start times (seconds) of the bars that begin a new row, so they stay with the music when the tempo map changes the bars. The server keeps times in 0 < t <= 86400, rounded to microseconds, sorted, one per millisecond; more than 2000 -> 400 `too_many_breaks`. Saving times clears the legacy bar indices. SongDetail carries them as `drum_break_times`, and the legacy `drum_breaks` (bar indices, still accepted as `{bars:number[]}` -> `{bars}` from older clients) for clients to convert: the bars of the default tempo map at the time they were set.
 - `PUT /api/songs/{id}/tempo-markers` `{markers:TempoMarker[]}` -> `{markers:TempoMarker[]}`. Replaces the song's tempo map: from each marker on, the beats are a fixed grid (`manual`) or the detected beats of `analysis.json` (`auto`), until the next marker; every marker starts a bar. The server drops malformed markers (unknown kind, time outside 0..86400, `num`/`den` out of range) and malformed `clicks` (the marker is kept without them), clamps and rounds `bpm`, sorts by time, keeps one marker per 20 ms, and makes the first marker sit at 0 (adding an auto marker there when none is). More than 1000 -> 400 `too_many_markers`. New songs (and songs from before the feature) hold `[{"time":0,"kind":"auto"}]`. Snapping (a marker after a manual one sits a whole number of its beats later) is kept by the client, not checked by the server; so is keeping the first marker auto (the client treats it as the song's start, never edits it, and on load moves a manual marker at 0 from older maps one bar later).
-- `PUT /api/songs/{id}/settings` `{settings:PlaybackSettings}` -> `{settings:PlaybackSettings}`. Replaces the song's playback settings (see `playback.md`). The server normalises the set: missing or malformed fields take their defaults, numbers are clamped (volumes and speed rounded to 0.001, semitones to an integer), unknown stems dropped and stem lists put in vocals, drums, bass, other order, so a set read back is always complete.
+- `PUT /api/songs/{id}/settings` `{settings:PlaybackSettings}` -> `{settings:PlaybackSettings}`. Replaces the song's playback settings (see `playback.md`). The server normalises the set: missing or malformed fields take their defaults, numbers are clamped (volumes and speed rounded to 0.001, semitones to an integer, count-in bars to 0..8, the count-in tempo rounded to 0.01), a count-in's clicks a bar or tempo out of range become null (the song's), unknown stems dropped and stem lists put in vocals, drums, bass, other order. Sets are normalised when read too, so a set read back is always complete (one saved before a field existed included).
 - `PATCH /api/songs/{id}` `{title}` -> Song; `DELETE /api/songs/{id}` -> 204 (removes R2 prefix `users/{uid}/songs/{sid}/`, DB rows)
 - `POST /api/songs/{id}/reprocess` `{model}` -> Song (needs original still present; deletes old stems; joins the back of the queue as `pending`, started at once when a slot is free; 429 `queue_full`)
 - `GET /api/songs/{id}/stems/{name}/download?format=m4a|flac` -> 302 to presigned GET with `Content-Disposition: attachment; filename="{title} - {name}.{ext}"`
@@ -129,11 +129,12 @@ Songs (auth required, scoped to the session user; other users' ids return 404):
 - `GET /api/me/listening-settings` -> `{settings: PlaybackSettings | null}` (null until first saved); `PUT /api/me/listening-settings` `{settings:PlaybackSettings}` -> `{settings}`, normalised like song settings. One set per user, used for every song while the player's settings source is Listening.
 Setlists (auth required, the user's own; other users' ids return 404; see `playback.md`):
 - `GET /api/setlists` -> `{setlists: Setlist[]}`, most recently changed first.
-- `POST /api/setlists` `{name, settings_source?, transition?, gap_s?, count_in_bars?, song_ids?: string[]}` -> SetlistDetail. `name` is trimmed, 1..200 characters (400 `invalid_name`); `settings_source` defaults to `setlist`, `transition` to `stop`, `gap_s` to 2, `count_in_bars` to 0 (400 `invalid_settings_source` / `invalid_transition` / `invalid_gap` / `invalid_count_in`). Songs that are not the user's are skipped.
-- `GET /api/setlists/{id}` -> SetlistDetail; `PATCH /api/setlists/{id}` `{name?, settings_source?, transition?, gap_s?, count_in_bars?}` -> SetlistDetail; `DELETE /api/setlists/{id}` -> 204.
+- `POST /api/setlists` `{name, settings_source?, transition?, gap_s?, song_ids?: string[]}` -> SetlistDetail. `name` is trimmed, 1..200 characters (400 `invalid_name`); `settings_source` defaults to `setlist`, `transition` to `stop`, `gap_s` to 2 (400 `invalid_settings_source` / `invalid_transition` / `invalid_gap`). Songs that are not the user's are skipped.
+- `GET /api/setlists/{id}` -> SetlistDetail; `PATCH /api/setlists/{id}` `{name?, settings_source?, transition?, gap_s?}` -> SetlistDetail; `DELETE /api/setlists/{id}` -> 204.
 - `POST /api/setlists/{id}/entries` `{song_ids: string[]}` -> SetlistDetail. Appends the user's songs among them (a song may appear more than once), each with a copy of its current settings. At most 500 entries (400 `too_many_entries`).
-- `PUT /api/setlists/{id}/entries` `{entries: {id, transition: "continue"|"stop"|null, notes?: string, count_in?: CountIn, start_s?: number}[]}` -> SetlistDetail. The list is the new order with each entry's transition and notes (trimmed, at most 1000 characters, 400 `invalid_notes`); entries left out are removed. `count_in` and `start_s` left out keep the entry's (a `count_in` given replaces all three fields, missing ones becoming null); out of range: 400 `invalid_count_in` / `invalid_start`. Unknown or repeated ids: 400 `invalid_entry`.
+- `PUT /api/setlists/{id}/entries` `{entries: {id, transition: "continue"|"stop"|null, notes?: string, start_s?: number}[]}` -> SetlistDetail. The list is the new order with each entry's transition and notes (trimmed, at most 1000 characters, 400 `invalid_notes`); entries left out are removed. `start_s` left out keeps the entry's; below 0: 400 `invalid_start`. Unknown or repeated ids: 400 `invalid_entry`.
 - `PUT /api/setlists/{id}/entries/{entry_id}/settings` `{settings: PlaybackSettings}` -> `{settings}`, normalised like song settings.
+- `PUT /api/setlists/{id}/count-in` `{bars: 0..8}` -> SetlistDetail. Sets every entry's count-in bars, keeping each one's clicks a bar and tempo; an entry without a settings set gets a copy of its song's (defaults when the song has none) first. Out of range: 400 `invalid_count_in`.
 - Deleting a song removes its entries from every setlist.
 Webhook: `POST /api/webhooks/jobs/{job_id}` (token auth as above, not cookie). Idempotent; ignores updates for jobs already in a terminal state or for a stale attempt (and tells the worker to stop, see Cancellation above). Deleting a song makes its running worker stop at its next update (heartbeat every ~15s) and remove what it already uploaded.
 

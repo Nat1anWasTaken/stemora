@@ -3,7 +3,7 @@ import { toast } from "sonner"
 import { api, type CountIn, type PlaybackSettings, type SetlistDetail, type SettingsSource, type SongDetail, type Transition } from "@/lib/api"
 import { keys } from "@/lib/queries"
 import { queryClient } from "@/lib/query-client"
-import { clearPending, initialSettings, loadPending, parseSettings, type SettingsScope } from "@/player/settings"
+import { clearPending, initialSettings, loadPending, parseSettings, savePending, scopeKey, type SettingsScope } from "@/player/settings"
 import {
   armHandoff,
   dropStandby,
@@ -12,6 +12,7 @@ import {
   setSongEndedHandler,
   setStandbySettings,
   settingsOf,
+  standbySettings,
   setUpNextHooks,
   standbyFailed,
   standbyKey,
@@ -21,7 +22,7 @@ import {
   type LoadOptions,
 } from "@/player/store"
 import { offlineDetail, offlineSetlist } from "@/player/offline"
-import { countInSpec, DEFAULT_GAP } from "@/player/count-in"
+import { DEFAULT_GAP } from "@/player/count-in"
 
 /**
  * Up Next (docs/playback.md): what plays on this device, the current song included. It is kept in this browser
@@ -37,12 +38,11 @@ export type UpNextItem = {
   entryId?: string
   /** The entry's own transition after it (null: the setlist's). */
   transition?: Transition | null
-  /** The entry's count-in and where the song starts (docs/playback.md). */
-  countIn?: CountIn
+  /** Where the song starts (docs/playback.md). */
   start?: number
 }
-/** The setlist being played: what happens after each song, the silence between songs that play on, the count-in bars. */
-export type UpNextSetlist = { id: string; name: string; transition: Transition; gap: number; countInBars: number }
+/** The setlist being played: what happens after each song and the silence between songs that play on. */
+export type UpNextSetlist = { id: string; name: string; transition: Transition; gap: number }
 export type UpNextList = { items: UpNextItem[]; index: number }
 export type SongRef = { id: string; title: string }
 
@@ -83,10 +83,17 @@ export function transitionAfter(items: UpNextItem[], i: number, setlist: UpNextS
   return (it?.entryId && it.transition) || setlist.transition
 }
 
-/** How an item comes in: a setlist entry at its start, with its count-in; anything else from the top, without one. */
+/** Where an item comes in: a setlist entry at its start, anything else from the top. */
 export function entranceOf(item: UpNextItem | undefined, setlist: UpNextSetlist | null): Entrance {
-  if (!item?.entryId || !setlist) return { start: 0, countIn: null }
-  return { start: item.start ?? 0, countIn: countInSpec(item.countIn, setlist.countInBars) }
+  if (!item?.entryId || !setlist) return { start: 0 }
+  return { start: item.start ?? 0 }
+}
+
+/** Where the song in the player starts when it is the setlist entry being played (docs/playback.md), else null. */
+export function currentEntryStart(): number | null {
+  const { items, index, setlist } = useUpNext.getState()
+  const it = items[index]
+  return setlist && it?.entryId && it.key === usePlayer.getState().upNextKey ? (it.start ?? 0) : null
 }
 
 /** Seconds of silence after the item at `i` when the next one plays straight on; songs outside a setlist run on. */
@@ -98,11 +105,10 @@ export const upNextSetlist = (d: SetlistDetail): UpNextSetlist => ({
   name: d.setlist.name,
   transition: d.setlist.transition,
   gap: d.setlist.gap_s ?? DEFAULT_GAP,
-  countInBars: d.setlist.count_in_bars ?? 0,
 })
 
 /** An entry's fields Up Next carries. */
-export const entryFields = (e: SetlistDetail["entries"][number]) => ({ entryId: e.id, transition: e.transition, countIn: e.count_in, start: e.start_s ?? 0 })
+export const entryFields = (e: SetlistDetail["entries"][number]) => ({ entryId: e.id, transition: e.transition, start: e.start_s ?? 0 })
 
 // --- State -------------------------------------------------------------------------------------------------------------
 
@@ -122,8 +128,8 @@ function restore(): UpNextState {
     const items = raw.items.filter((x): x is UpNextItem => !!x && typeof x.key === "string" && typeof x.songId === "string" && typeof x.title === "string")
     const index = typeof raw.index === "number" && raw.index >= -1 && raw.index < items.length ? raw.index : -1
     const source = raw.source === "listening" || raw.source === "setlist" ? raw.source : "song"
-    // Kept by versions before gaps and count-ins.
-    const setlist = raw.setlist ? { ...raw.setlist, gap: raw.setlist.gap ?? DEFAULT_GAP, countInBars: raw.setlist.countInBars ?? 0 } : null
+    // Kept by versions before gaps.
+    const setlist = raw.setlist ? { id: raw.setlist.id, name: raw.setlist.name, transition: raw.setlist.transition, gap: raw.setlist.gap ?? DEFAULT_GAP } : null
     return { items, index, setlist, source }
   } catch {
     return empty
@@ -286,7 +292,7 @@ export const upNext = {
   clear() {
     const s = useUpNext.getState()
     const cur = s.items[s.index]
-    useUpNext.setState({ items: cur ? [{ ...cur, entryId: undefined, transition: undefined, countIn: undefined, start: undefined }] : [], index: cur ? 0 : -1, setlist: null, source: s.source === "setlist" ? "song" : s.source })
+    useUpNext.setState({ items: cur ? [{ ...cur, entryId: undefined, transition: undefined, start: undefined }] : [], index: cur ? 0 : -1, setlist: null, source: s.source === "setlist" ? "song" : s.source })
   },
   jump(key: string) {
     const i = useUpNext.getState().items.findIndex((x) => x.key === key)
@@ -352,6 +358,56 @@ export const upNext = {
     dropStandby()
     syncNext()
   },
+}
+
+// --- Setlist entries' count-ins, changed outside the player ------------------------------------------------------------
+
+const entryScope = (setlistId: string, entryId: string): SettingsScope => ({ kind: "entry", setlistId, entryId })
+const isScope = (a: SettingsScope | null | undefined, b: SettingsScope) => !!a && scopeKey(a) === scopeKey(b)
+
+/**
+ * A setlist entry's count-in, set from the setlist page. The set being heard is changed in the player (which saves it);
+ * any other is changed where it is kept: the next song loaded ahead, this browser's unsent copy and the server.
+ */
+export async function setEntryCountIn(d: SetlistDetail, entryId: string, countIn: CountIn) {
+  const scope = entryScope(d.setlist.id, entryId)
+  const player = usePlayer.getState()
+  if (isScope(player.settingsScope, scope)) return player.setCountIn(countIn)
+  const e = d.entries.find((x) => x.id === entryId)
+  if (!e) return
+  // An entry without a set of its own plays with its song's: the new set starts as a copy of it.
+  const base = loadPending(scope) ?? (e.settings ? parseSettings(e.settings) : initialSettings(e.song.id, await songDetail(e.song.id).then((x) => x.settings, () => null)))
+  const next = { ...base, count_in: countIn }
+  savePending(scope, next)
+  const sb = standbySettings()
+  if (sb && isScope(sb.scope, scope)) setStandbySettings(sb.key, next, scope, sb.server)
+  const put = (settings: PlaybackSettings) =>
+    queryClient.setQueryData<SetlistDetail>(keys.setlist(d.setlist.id), (x) => (x ? { ...x, entries: x.entries.map((y) => (y.id === entryId ? { ...y, settings } : y)) } : x))
+  put(next)
+  try {
+    put(parseSettings((await api.setEntrySettings(d.setlist.id, entryId, next)).settings))
+    clearPending(scope)
+  } catch (err) {
+    // Kept in this browser: it wins over the server's copy when the song is next played.
+    toast.error(err instanceof Error ? `Could not save the count-in: ${err.message}` : "Could not save the count-in")
+  }
+}
+
+/**
+ * Every entry of setlist `id` now counts in `bars` (the server changed them all): the player, the next song loaded
+ * ahead and this browser's unsent copies follow, each keeping its clicks a bar and tempo.
+ */
+export function setlistCountInChanged(d: SetlistDetail, bars: number) {
+  const withBars = (s: PlaybackSettings): PlaybackSettings => ({ ...s, count_in: { ...s.count_in, bars } })
+  for (const e of d.entries) {
+    const scope = entryScope(d.setlist.id, e.id)
+    const pending = loadPending(scope)
+    if (pending) savePending(scope, withBars(pending))
+  }
+  const player = usePlayer.getState()
+  if (player.settingsScope?.kind === "entry" && player.settingsScope.setlistId === d.setlist.id) player.setCountIn({ ...player.countIn, bars })
+  const sb = standbySettings()
+  if (sb?.scope.kind === "entry" && sb.scope.setlistId === d.setlist.id) setStandbySettings(sb.key, withBars(sb.settings), sb.scope, sb.server)
 }
 
 // When a song ends: the next one plays, or loads and waits, as the transition after it says. One loaded in the

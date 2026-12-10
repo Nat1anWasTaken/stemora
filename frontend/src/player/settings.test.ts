@@ -21,6 +21,8 @@ describe("playback settings", () => {
     expect(s.metronome).toBe(true)
     expect(s.click_sound).toBe(defaultSettings().click_sound)
     expect(s.mixer.muted).toEqual(["bass"])
+    expect(s.count_in).toEqual({ bars: 0, beats: null, bpm: null })
+    expect(parseSettings({ count_in: { bars: 2, beats: 3, bpm: 500 } }).count_in).toEqual({ bars: 2, beats: 3, bpm: null })
   })
 
   it("ignores the server's rounding when comparing", () => {
@@ -28,6 +30,7 @@ describe("playback settings", () => {
     const b = { ...defaultSettings(), speed: 0.912 }
     expect(sameSettings(a, b)).toBe(true)
     expect(sameSettings(a, { ...b, semitones: 1 })).toBe(false)
+    expect(sameSettings(a, { ...b, count_in: { bars: 1, beats: null, bpm: null } })).toBe(false)
   })
 
   it("opens with unsent changes first, then the server, then the old browser mixer, then defaults", () => {

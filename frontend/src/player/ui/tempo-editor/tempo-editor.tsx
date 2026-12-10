@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { effectiveGain, STEM_NAMES } from "@/player/mixer"
 import { getBuffers, getPosition, usePlayer } from "@/player/store"
+import { currentEntryStart } from "@/player/up-next"
 import { canDeleteMarker, markerIndexAt, moveMarker, snapTime, type TempoMarker } from "@/player/tempo-map"
 import { waveOf, type Wave } from "@/player/waveform-data"
 import { useCommands } from "@/hooks/use-commands"
@@ -169,11 +170,12 @@ export function TempoEditor({ centered, toolbar }: { centered: boolean; toolbar:
       const selected = live.current.pinned ?? at
       const loop = gesture?.kind === "loop" || gesture?.kind === "edge" ? { a: gesture.a, b: gesture.b } : st.loop ? { a: st.loop.a, b: st.loop.b } : null
       const gains = STEM_NAMES.map((n) => effectiveGain(n, st.mixer))
-      const sig = [w, h, vp.start, vp.pps, ids(st.grid), ids(st.markers), selected, loop?.a, loop?.b, st.pendingA, gains.join(), amp, wavesReady, st.peaks ? 1 : 0].join("|")
+      const start = currentEntryStart()
+      const sig = [w, h, vp.start, vp.pps, ids(st.grid), ids(st.markers), selected, start, loop?.a, loop?.b, st.pendingA, gains.join(), amp, wavesReady, st.peaks ? 1 : 0].join("|")
       if (sig !== baseSig) {
         baseSig = sig
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-        flags = drawScene(ctx, { vp, height: h, duration, waves, peaks: st.peaks, gains, grid: st.grid, markers: st.markers, selected, loop, pendingA: st.pendingA, amp }, colors)
+        flags = drawScene(ctx, { vp, height: h, duration, waves, peaks: st.peaks, gains, grid: st.grid, markers: st.markers, selected, start, loop, pendingA: st.pendingA, amp }, colors)
       }
       const osig = `${sig}|${pos}|${ghost}`
       if (osig !== overSig) {
@@ -352,7 +354,7 @@ export function TempoEditor({ centered, toolbar }: { centered: boolean; toolbar:
       stopInertia()
       if (pointers.size === 2) {
         if (gesture?.kind === "scrub" && gesture.moved) st.seek(dragPos ?? getPosition())
-        if (gesture?.kind === "scrub" && gesture.resume) st.play()
+        if (gesture?.kind === "scrub" && gesture.resume) st.play({ countIn: false })
         dragPos = null
         gesture = { kind: "pinch", d0: pinchDist(), pps0: vp.pps }
         return
@@ -409,7 +411,7 @@ export function TempoEditor({ centered, toolbar }: { centered: boolean; toolbar:
       if (g.resume) {
         st.seek(dragPos ?? getPosition())
         dragPos = null
-        st.play()
+        st.play({ countIn: false })
       } else if (Math.abs(v * vp.pps) > 0.3) startInertia(v)
       else {
         st.seek(dragPos ?? getPosition())

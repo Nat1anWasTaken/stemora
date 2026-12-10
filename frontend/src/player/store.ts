@@ -1,12 +1,12 @@
 import { create } from "zustand"
-import type { PlaybackSettings, SongDetail, StemName } from "@/lib/api"
+import type { CountIn, PlaybackSettings, SongDetail, StemName } from "@/lib/api"
 import { runningAudioContext, StemEngine } from "@/player/engine"
 import { startKeepAlive, stopKeepAlive } from "@/player/keepAlive"
 import { applyPreset, clampLoop, defaultMixer, toggleIn, type LoopRegion, type MixerState, type Preset } from "@/player/mixer"
 import { initialSettings, type SettingsScope } from "@/player/settings"
 import { localSources } from "@/player/offline"
 import type { CountInClick } from "@/player/engine"
-import { countInClicks, type CountInSpec } from "@/player/count-in"
+import { activeCountIn, countInClicks, NO_COUNT_IN, parseCountIn } from "@/player/count-in"
 import { fetchAnalysis, type Analysis } from "@/player/analysis"
 import { computePeaks, fetchPeaks, type Peaks } from "@/player/peaks"
 import { MAX_SEMITONES, MAX_SPEED, MIN_SPEED } from "@/player/tempo"
@@ -23,12 +23,12 @@ export function setSongEndedHandler(fn: () => boolean) {
   songEnded = fn
 }
 
-/** How a song comes in: where it starts and its count-in (a setlist entry's, docs/playback.md). */
-export type Entrance = { start: number; countIn: CountInSpec | null }
+/** Where a song comes in (a setlist entry's start, docs/playback.md); its count-in is in its settings set. */
+export type Entrance = { start: number }
 /** The Up Next item the current song plays straight on into, and the seconds of silence between them. */
 export type Follow = { key: string; gap: number }
 type UpNextHooks = { follow: () => Follow | null; entrance: (key: string) => Entrance }
-let hooks: UpNextHooks = { follow: () => null, entrance: () => ({ start: 0, countIn: null }) }
+let hooks: UpNextHooks = { follow: () => null, entrance: () => ({ start: 0 }) }
 /** Up Next's say on what follows the current song and how a song comes in, for starting the next one on time. */
 export function setUpNextHooks(h: UpNextHooks) {
   hooks = h
@@ -50,7 +50,7 @@ export type LoadOptions = {
 }
 
 /** The next song of Up Next as it loads in the background (docs/playback.md, Playing). */
-export type NextSong = { key: string; title: string; status: "loading" | "ready" | "error"; progress: number; error: string | null }
+export type NextSong = { key: string; title: string; status: "loading" | "ready" | "error"; progress: number; error: string | null; countIn: CountIn }
 
 /** Context time at which the loaded song leaves the audio clock, while it will end by itself. */
 let endAt: number | null = null
@@ -107,6 +107,8 @@ type PlayerState = {
   keyEnabled: boolean
   /** Stems that follow the key change (the rest keep their original key). Drums are left out by default. */
   transposed: StemName[]
+  /** Clicks before the song starts: on Play, and when it starts by itself in Up Next (docs/playback.md). */
+  countIn: CountIn
   /** Whether the Signalsmith Stretch worklet can run (null while loading); without it speed changes also shift the pitch and the key cannot change. */
   canShift: boolean | null
   peaks: Peaks | null
@@ -122,7 +124,8 @@ type PlayerState = {
   applySettings: (settings: PlaybackSettings, scope: SettingsScope, server: PlaybackSettings | null) => void
   /** Stops and forgets the song (and the next one loaded for it). */
   unload: (opts?: { keepAlive?: boolean; keepNext?: boolean }) => void
-  play: (countIn?: CountInClick[]) => void
+  /** Plays from the playhead, counting in first when the set has a count-in (unless `countIn` is false: a scrub). */
+  play: (opts?: { countIn?: boolean }) => void
   pause: () => void
   toggle: () => void
   seek: (t: number) => void
@@ -143,6 +146,7 @@ type PlayerState = {
   setSemitones: (n: number) => void
   setKeyEnabled: (enabled: boolean) => void
   toggleTransposed: (name: StemName) => void
+  setCountIn: (c: CountIn) => void
   /** Whether `markers` is a preview (mid-drag) rather than a state to keep. */
   markersDraft: boolean
   /** Counts the user's committed tempo map changes (edits, undo, redo), not loading or previews. */
@@ -157,7 +161,7 @@ type PlayerState = {
 }
 
 /** The playback settings set the player is on now (what docs/playback.md calls a settings set). */
-export const settingsOf = (s: Pick<PlayerState, "mixer" | "speed" | "semitones" | "keyEnabled" | "transposed" | "metronome" | "clickSound">): PlaybackSettings => ({
+export const settingsOf = (s: Pick<PlayerState, "mixer" | "speed" | "semitones" | "keyEnabled" | "transposed" | "metronome" | "clickSound" | "countIn">): PlaybackSettings => ({
   mixer: s.mixer,
   speed: s.speed,
   semitones: s.semitones,
@@ -165,6 +169,7 @@ export const settingsOf = (s: Pick<PlayerState, "mixer" | "speed" | "semitones" 
   transposed: s.transposed,
   metronome: s.metronome,
   click_sound: s.clickSound,
+  count_in: s.countIn,
 })
 
 export const usePlayer = create<PlayerState>((set, get) => {
@@ -218,6 +223,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     semitones: 0,
     keyEnabled: true,
     transposed: loadTransposed(),
+    countIn: { ...NO_COUNT_IN },
     canShift: null,
     peaks: null,
     analysis: null,
@@ -242,7 +248,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       past = []
       future = []
       // The song record's length lets the charts and tempo map show before the stems are decoded.
-      set({ songId: detail.song.id, upNextKey: opts.key ?? null, detail, settingsScope: scope, settingsServer: server, status: "loading", loadProgress: 0, error: null, mixer, duration: detail.song.duration_s ?? 0, loop: null, pendingA: null, playing: false, peaks: null, analysis: null, speed: s.speed, semitones: s.semitones, keyEnabled: s.key_enabled, transposed: s.transposed, metronome: s.metronome, clickSound: s.click_sound, canShift: null, markers: normalizeMarkers(detail.tempo_markers ?? defaultMarkers()), canUndo: false, canRedo: false })
+      set({ songId: detail.song.id, upNextKey: opts.key ?? null, detail, settingsScope: scope, settingsServer: server, status: "loading", loadProgress: 0, error: null, mixer, duration: detail.song.duration_s ?? 0, loop: null, pendingA: null, playing: false, peaks: null, analysis: null, speed: s.speed, semitones: s.semitones, keyEnabled: s.key_enabled, transposed: s.transposed, metronome: s.metronome, clickSound: s.click_sound, countIn: s.count_in, canShift: null, markers: normalizeMarkers(detail.tempo_markers ?? defaultMarkers()), canUndo: false, canRedo: false })
       e.setSpeed(s.speed)
       e.setMetronome(get().metronome)
       e.setClickSound(get().clickSound)
@@ -275,9 +281,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (opts.entrance) e.seek(opts.entrance.start)
         if (!opts.autoplay) return
         // A count-in from the song's own meter needs its detected beats when the tempo map leaves them to the analysis.
-        if (opts.entrance?.countIn && !get().analysis) await Promise.race([analysisPromise, new Promise((r) => setTimeout(r, 3000))])
+        if (activeCountIn(get().countIn) && !get().analysis) await Promise.race([analysisPromise, new Promise((r) => setTimeout(r, 3000))])
         if (engine !== e) return
-        enter(e, opts.entrance, notBefore)
+        enter(e, notBefore)
       } catch (err) {
         if (engine !== e || (err instanceof DOMException && err.name === "AbortError")) return
         set({ status: "error", error: err instanceof Error ? err.message : "Could not load the stems" })
@@ -297,15 +303,18 @@ export const usePlayer = create<PlayerState>((set, get) => {
       future = []
       set({ songId: null, upNextKey: null, detail: null, settingsScope: null, settingsServer: null, status: "idle", playing: false, duration: 0, loop: null, pendingA: null, peaks: null, analysis: null, speed: 1, semitones: 0, keyEnabled: true, markers: defaultMarkers(), grid: { beats: [], bars: [] }, canUndo: false, canRedo: false })
     },
-    play(countIn) {
+    play(opts = {}) {
       if (!engine || get().status !== "ready") return
       startKeepAlive() // inside the user gesture
       set({ playing: true })
       const e = engine
-      e.play(countIn).catch(() => engine === e && set({ playing: false }))
+      const { grid, speed, countIn } = get()
+      const spec = opts.countIn === false ? null : activeCountIn(countIn)
+      const clicks: CountInClick[] = spec ? countInClicks(grid, e.position, speed, spec) : []
+      e.play(clicks).catch(() => engine === e && set({ playing: false }))
     },
     applySettings(st, scope, server) {
-      set({ mixer: st.mixer, speed: st.speed, semitones: st.semitones, keyEnabled: st.key_enabled, transposed: st.transposed, metronome: st.metronome, clickSound: st.click_sound, settingsScope: scope, settingsServer: server })
+      set({ mixer: st.mixer, speed: st.speed, semitones: st.semitones, keyEnabled: st.key_enabled, transposed: st.transposed, metronome: st.metronome, clickSound: st.click_sound, countIn: st.count_in, settingsScope: scope, settingsServer: server })
       engine?.setMixer(st.mixer)
       engine?.setSpeed(st.speed)
       engine?.setMetronome(st.metronome)
@@ -386,6 +395,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
       saveTransposed(transposed)
       applyKey()
     },
+    setCountIn(c) {
+      set({ countIn: parseCountIn(c) })
+    },
     setMarkers(markers, opts = {}) {
       // A drag that ends where it began (a locked marker snapping back) is no edit: just end the preview.
       if (opts.from && !opts.draft && JSON.stringify(markers) === JSON.stringify(opts.from)) {
@@ -435,12 +447,14 @@ function wire(e: StemEngine) {
 }
 
 /**
- * Plays the loaded song as `entrance` says (count-in first), as soon as it can or with its count-in starting no earlier
- * than context time `notBefore`. Outside a tap, so it relies on the context and keep-alive element still running.
+ * Plays the loaded song from where it was put (its count-in first, from its settings set), as soon as it can or with its
+ * count-in starting no earlier than context time `notBefore`. Outside a tap, so it relies on the context and keep-alive
+ * element still running.
  */
-function enter(e: StemEngine, entrance: Entrance | undefined, notBefore = 0) {
-  const { grid, speed } = usePlayer.getState()
-  const clicks = entrance?.countIn ? countInClicks(grid, e.position, speed, entrance.countIn) : []
+function enter(e: StemEngine, notBefore = 0) {
+  const { grid, speed, countIn } = usePlayer.getState()
+  const spec = activeCountIn(countIn)
+  const clicks = spec ? countInClicks(grid, e.position, speed, spec) : []
   const lead = Math.max(0, ...clicks.map((c) => c.before))
   startKeepAlive()
   usePlayer.setState({ playing: true })
@@ -514,7 +528,7 @@ export function prepareStandby(key: string, title: string, detail: SongDetail, o
     canShift: null,
   }
   standby = sb
-  usePlayer.setState({ next: { key, title, status: "loading", progress: 0, error: null } })
+  usePlayer.setState({ next: { key, title, status: "loading", progress: 0, error: null, countIn: settings.count_in } })
   sb.ready = (async () => {
     try {
       const shift = e.loadShifter()
@@ -554,7 +568,7 @@ export function prepareStandby(key: string, title: string, detail: SongDetail, o
 /** Shows that the next song could not even be looked up (no network), for the stage to say so. */
 export function standbyFailed(key: string, title: string, error: string) {
   dropStandby()
-  usePlayer.setState({ next: { key, title, status: "error", progress: 0, error } })
+  usePlayer.setState({ next: { key, title, status: "error", progress: 0, error, countIn: { ...NO_COUNT_IN } } })
 }
 
 /** Forgets the next song (Up Next changed, or playback stopped). */
@@ -569,12 +583,16 @@ export function dropStandby() {
   if (usePlayer.getState().next) usePlayer.setState({ next: null })
 }
 
-/** A different settings set for the next song (the settings source changed). */
+/** The next song's settings set, where it is kept and the server's copy, while one is loaded or loading. */
+export const standbySettings = () => (standby ? { key: standby.key, settings: standby.settings, scope: standby.scope, server: standby.server } : null)
+
+/** A different settings set for the next song (the settings source changed, or its set was changed elsewhere). */
 export function setStandbySettings(key: string, settings: PlaybackSettings, scope: SettingsScope, server: PlaybackSettings | null) {
   const sb = standby
   if (!sb || sb.key !== key) return
   cancelHandoff()
   Object.assign(sb, { settings, scope, server })
+  setNext(sb, { countIn: settings.count_in })
   configure(sb.engine, settings)
   void sb.engine.stretchReady().then(() => standby === sb && armHandoff())
 }
@@ -594,13 +612,14 @@ export function armHandoff() {
   const follow = hooks.follow()
   const at = follow && follow.key === sb.key && endAt !== null && engine?.isPlaying ? endAt + follow.gap : null
   const entrance = hooks.entrance(sb.key)
-  const sig = at === null ? null : JSON.stringify([at, entrance, sb.settings.speed])
+  const sig = at === null ? null : JSON.stringify([at, entrance, sb.settings.speed, sb.settings.count_in])
   if (sig === handoffSig) return
   if (sb.engine.isPlaying) sb.engine.pause()
   handoffSig = sig
   sb.engine.seek(entrance.start)
   if (at === null) return
-  const clicks = entrance.countIn ? countInClicks(sb.grid, entrance.start, sb.settings.speed, entrance.countIn) : []
+  const spec = activeCountIn(sb.settings.count_in)
+  const clicks = spec ? countInClicks(sb.grid, entrance.start, sb.settings.speed, spec) : []
   const lead = Math.max(0, ...clicks.map((c) => c.before))
   void sb.engine.play(clicks, at + lead)
 }
@@ -638,7 +657,7 @@ export async function takeStandby(key: string, opts: { autoplay: boolean; after?
     songId: sb.detail.song.id, upNextKey: sb.key, next: null, detail: sb.detail, settingsScope: sb.scope, settingsServer: sb.server, status: "ready",
     loadProgress: 1, error: null, playing: scheduled, duration: sb.engine.duration, mixer: s.mixer, loop: null, pendingA: null, peaks: sb.peaks,
     analysis: sb.analysis, speed: s.speed, semitones: s.semitones, keyEnabled: s.key_enabled, transposed: s.transposed, metronome: s.metronome,
-    clickSound: s.click_sound, canShift: sb.canShift, markers: sb.markers, grid: sb.grid, canUndo: false, canRedo: false,
+    clickSound: s.click_sound, countIn: s.count_in, canShift: sb.canShift, markers: sb.markers, grid: sb.grid, canUndo: false, canRedo: false,
   })
   // A scheduled engine reported its end before it was wired.
   endAt = sb.engine.scheduledEnd
@@ -646,7 +665,7 @@ export async function takeStandby(key: string, opts: { autoplay: boolean; after?
   if (!scheduled) {
     const entrance = hooks.entrance(key)
     sb.engine.seek(entrance.start)
-    if (opts.autoplay) enter(sb.engine, entrance, notBefore)
+    if (opts.autoplay) enter(sb.engine, notBefore)
     else stopKeepAlive()
   }
   return true

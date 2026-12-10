@@ -103,7 +103,7 @@ export type SongDetail = {
   /** The song's playback settings; null until first saved, missing from older backends (see docs/playback.md). */
   settings?: PlaybackSettings | null
 }
-/** A playback settings set (docs/contract.md): what the player's mixer, speed, key and click controls are set to. */
+/** A playback settings set (docs/contract.md): what the player's mixer, speed, key, click and count-in are set to. */
 export type PlaybackSettings = {
   mixer: { volumes: Record<StemName, number>; muted: StemName[]; soloed: StemName[] }
   speed: number
@@ -112,7 +112,13 @@ export type PlaybackSettings = {
   transposed: StemName[]
   metronome: boolean
   click_sound: string
+  count_in: CountIn
 }
+/**
+ * A set's count-in (docs/contract.md): bars (0 = none), clicks a bar (null = the song's meter where it starts) and tempo
+ * as heard (null = the song's tempo where it starts, at the set's speed).
+ */
+export type CountIn = { bars: number; beats: number | null; bpm: number | null }
 /** A tempo marker as stored: `auto` hands the beats to the detected ones; `manual` lays a grid (BPM of `den` notes). */
 export type TempoMarkerJson = { time: number; kind: "auto" } | { time: number; kind: "manual"; bpm: number; num: number; den: number; clicks?: ("accent" | "normal" | "soft" | "muted")[][] }
 export type Usage = { used_bytes: number; quota_bytes: number }
@@ -127,31 +133,23 @@ export type Setlist = {
   transition: Transition
   /** Seconds of silence between a song's end and the next one's count-in (or first note) when it plays on. */
   gap_s: number
-  /** Bars of count-in before each song; 0 = none. */
-  count_in_bars: number
   entry_count: number
   duration_s: number | null
   created_at: string
   updated_at: string
 }
-/**
- * A setlist entry's count-in (docs/contract.md): bars (null = the setlist's), clicks a bar (null = the song's meter where it
- * starts) and tempo as heard (null = the song's tempo where it starts, at the entry's speed).
- */
-export type CountIn = { bars: number | null; beats: number | null; bpm: number | null }
 export type SetlistEntry = {
   id: string
   song: Song
   settings: PlaybackSettings | null
   transition: Transition | null
   notes: string
-  count_in: CountIn
   /** Where the song starts, in song seconds (a tempo marker); 0 = the beginning. */
   start_s: number
 }
 export type SetlistDetail = { setlist: Setlist; entries: SetlistEntry[] }
-export type EntryEdit = { id: string; transition: Transition | null; notes: string; count_in: CountIn; start_s: number }
-export type SetlistPatch = { name?: string; settings_source?: SettingsSource; transition?: Transition; gap_s?: number; count_in_bars?: number }
+export type EntryEdit = { id: string; transition: Transition | null; notes: string; start_s: number }
+export type SetlistPatch = { name?: string; settings_source?: SettingsSource; transition?: Transition; gap_s?: number }
 export type Upload =
   | { mode: "single"; url: string; headers: Record<string, string> }
   | { mode: "multipart"; upload_id: string; part_size: number; part_count: number }
@@ -268,6 +266,8 @@ export const api = {
   replaceEntries: (id: string, entries: EntryEdit[]) => request<SetlistDetail>(`/setlists/${id}/entries`, { method: "PUT", body: { entries } }),
   setEntrySettings: (id: string, entryId: string, settings: PlaybackSettings) =>
     request<{ settings: PlaybackSettings }>(`/setlists/${id}/entries/${entryId}/settings`, { method: "PUT", body: { settings } }),
+  /** Every entry's count-in bars at once (each keeps its clicks a bar and tempo). */
+  setSetlistCountIn: (id: string, bars: number) => request<SetlistDetail>(`/setlists/${id}/count-in`, { method: "PUT", body: { bars } }),
   reprocess: (id: string, model: Model) => request<Song>(`/songs/${id}/reprocess`, { method: "POST", body: { model } }),
   usage: () => request<Usage>("/me/usage"),
 }

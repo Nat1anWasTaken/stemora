@@ -3,11 +3,11 @@ import type { CountInClick } from "@/player/engine"
 import type { BeatGrid } from "@/player/tempo-map"
 
 /**
- * Count-ins (docs/playback.md, Playing): clicks in the metronome's sound before a song starts. A setlist sets how many
- * bars; each entry can change the bars, the clicks a bar and the tempo, or take them from the song: the meter and tempo
- * of the bar it starts in, heard at the entry's speed.
+ * Count-ins (docs/playback.md, Count-in and start): clicks in the metronome's sound before a song starts, part of a
+ * settings set. A set says how many bars and may set the clicks a bar and the tempo; left unset they are the song's:
+ * the meter and tempo of the bar it starts in, heard at the set's speed.
  */
-export type CountInSpec = { bars: number; beats: number | null; bpm: number | null }
+export type CountInSpec = CountIn
 
 export const MAX_COUNT_IN_BARS = 8
 export const MAX_COUNT_IN_BEATS = 32
@@ -16,15 +16,31 @@ export const COUNT_IN_BPM = { min: 20, max: 400 } as const
 export const MAX_GAP = 60
 export const DEFAULT_GAP = 2
 
-/** Clicks a bar when neither the entry nor the song says (a song without a beat grid). */
+/** Clicks a bar when neither the set nor the song says (a song without a beat grid). */
 const FALLBACK_BEATS = 4
 
-/** What an entry counts in with: its own bars or else the setlist's; null when that is none. */
-export function countInSpec(entry: CountIn | null | undefined, setlistBars: number): CountInSpec | null {
-  const bars = entry?.bars ?? setlistBars
-  if (!(bars > 0)) return null
-  return { bars: Math.min(MAX_COUNT_IN_BARS, Math.round(bars)), beats: entry?.beats ?? null, bpm: entry?.bpm ?? null }
+/** No count-in: what a set starts with. */
+export const NO_COUNT_IN: CountIn = { bars: 0, beats: null, bpm: null }
+
+/** A complete count-in from untrusted JSON, normalised like the server does (out-of-range clicks or tempo: the song's). */
+export function parseCountIn(raw: unknown): CountIn {
+  if (!raw || typeof raw !== "object") return { ...NO_COUNT_IN }
+  const r = raw as Record<string, unknown>
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null)
+  const bars = num(r.bars)
+  const beats = num(r.beats)
+  const bpm = num(r.bpm)
+  return {
+    bars: bars === null ? 0 : Math.min(MAX_COUNT_IN_BARS, Math.max(0, Math.round(bars))),
+    beats: beats !== null && Math.round(beats) >= 1 && Math.round(beats) <= MAX_COUNT_IN_BEATS ? Math.round(beats) : null,
+    bpm: bpm !== null && bpm >= COUNT_IN_BPM.min && bpm <= COUNT_IN_BPM.max ? Math.round(bpm * 100) / 100 : null,
+  }
 }
+
+export const sameCountIn = (a: CountIn, b: CountIn) => a.bars === b.bars && a.beats === b.beats && a.bpm === b.bpm
+
+/** The count-in to play, or null when it is off. */
+export const activeCountIn = (c: CountIn | null | undefined): CountInSpec | null => (c && c.bars > 0 ? c : null)
 
 /** The count-in worked out for one song start: what it plays and whether the song gave the meter and tempo. */
 export type CountInPlan = {

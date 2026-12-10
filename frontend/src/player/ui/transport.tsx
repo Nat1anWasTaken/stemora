@@ -44,12 +44,13 @@ export function Transport() {
   const status = usePlayer((s) => s.status)
   const metronome = usePlayer((s) => s.metronome)
   const speed = usePlayer((s) => s.speed)
+  const countIn = usePlayer((s) => s.countIn.bars > 0)
   const keyOn = usePlayer((s) => heardSemitones(s.semitones, s.keyEnabled) !== 0)
   const { toggle, skip } = usePlayer.getState()
   const ready = status === "ready"
   return (
     <div className="flex items-center justify-between gap-1">
-      <MetronomePanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Metronome and tempo" aria-pressed={metronome || speed !== 1}><Metronome /></Button>} />
+      <MetronomePanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Metronome, tempo and count-in" aria-pressed={metronome || speed !== 1 || countIn}><Metronome /></Button>} />
       <Button variant="ghost" size="icon-lg" aria-label="Back 10 seconds" disabled={!ready} onClick={() => skip(-10)}><Rewind /></Button>
       <Button variant="play" size="icon-xl" aria-label={playing ? "Pause" : "Play"} disabled={!ready} onClick={toggle}>
         {status === "loading" ? <Loader2 className="animate-spin" /> : playing ? <Pause key="pause" className="animate-in fill-current duration-200 zoom-in-50 fade-in" /> : <Play key="play" className="animate-in fill-current duration-200 zoom-in-50 fade-in" />}

@@ -36,7 +36,7 @@ import { cn } from "@/lib/utils"
 import { isOfflineSetlist, offlineCount, removeSetlistOffline, saveSetlistOffline } from "@/player/offline"
 import { defaultSettings, parseSettings } from "@/player/settings"
 import { SOURCE_LABEL } from "@/player/ui/settings-source"
-import { songDetail, upNext } from "@/player/up-next"
+import { setEntryCountIn, songDetail, upNext } from "@/player/up-next"
 
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 export const setlistSummary = (l: Setlist) => [plural(l.entry_count, "song"), l.duration_s ? formatClock(l.duration_s) : null].filter(Boolean).join(" · ")
@@ -137,7 +137,7 @@ function EntryRow({ d, e, i }: { d: SetlistDetail; e: SetlistEntry; i: number })
   const [notes, setNotes] = useState(false)
   const [entrance, setEntrance] = useState(false)
   const list = d.entries
-  const edits = (): EntryEdit[] => list.map((x) => ({ id: x.id, transition: x.transition, notes: x.notes, count_in: x.count_in, start_s: x.start_s }))
+  const edits = (): EntryEdit[] => list.map((x) => ({ id: x.id, transition: x.transition, notes: x.notes, start_s: x.start_s }))
   const save = (next: EntryEdit[]) => entries.mutate({ id: d.setlist.id, entries: next })
   const move = (by: -1 | 1) => {
     const next = edits()
@@ -164,7 +164,7 @@ function EntryRow({ d, e, i }: { d: SetlistDetail; e: SetlistEntry; i: number })
     { key: "up", label: "Move up", icon: <ArrowUp />, disabled: i === 0, onSelect: () => move(-1) },
     { key: "down", label: "Move down", icon: <ArrowDown />, disabled: last, onSelect: () => move(1) },
     { key: "notes", label: e.notes ? "Edit notes" : "Add notes", icon: <NotebookPen />, onSelect: () => setNotes(true) },
-    { key: "entrance", label: "Count-in and start…", icon: <Timer />, onSelect: () => setEntrance(true) },
+    { key: "entrance", label: d.setlist.settings_source === "setlist" ? "Start and count-in…" : "Start…", icon: <Timer />, onSelect: () => setEntrance(true) },
     { key: "reset", label: "Use the song's settings again", icon: <RotateCcw />, onSelect: () => void resetSettings() },
     { key: "sep", separator: true },
     {
@@ -212,7 +212,10 @@ function EntryRow({ d, e, i }: { d: SetlistDetail; e: SetlistEntry; i: number })
         allowEmpty
         onRename={(t) => patch({ notes: t })}
       />
-      <EntranceDialog d={d} e={e} open={entrance} onOpenChange={setEntrance} onSave={(v) => patch(v)} />
+      <EntranceDialog d={d} e={e} open={entrance} onOpenChange={setEntrance} onSave={(v) => {
+        if (v.start_s !== e.start_s) patch({ start_s: v.start_s })
+        if (v.count_in) void setEntryCountIn(d, e.id, v.count_in)
+      }} />
     </li>
   )
 }

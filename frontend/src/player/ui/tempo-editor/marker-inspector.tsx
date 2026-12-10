@@ -16,6 +16,7 @@ import { formatBpm } from "@/player/ui/use-playhead-tempo"
 import { flagLabel } from "@/player/ui/tempo-editor/render"
 import { Swap, ToolbarDivider } from "@/player/ui/workspace"
 import { TapTempoButton } from "@/player/ui/tempo-editor/tap-tempo-button"
+import { StartHereButton } from "@/player/ui/tempo-editor/start-here"
 import { applyDetectedTempo, deleteMarker, nudgeMarker, replaceMarker, setBpm, setKind } from "@/player/ui/tempo-editor/actions"
 
 /** A text field that edits a value on Enter or blur and goes back to it on Escape or invalid input. */
@@ -233,6 +234,7 @@ export function DesktopToolbar({ c }: { c: EditorControls }) {
         </>
       )}
       {!isSongStart(i) && <Button variant="ghost" size="icon-sm" aria-label="Delete marker" title={tip("Delete marker", "Del")} disabled={!canDeleteMarker(markers, i)} onClick={() => deleteMarker(i)}><Trash2 /></Button>}
+      {m && <><ToolbarDivider /><StartHereButton time={m.time} /></>}
       <div className="ml-auto flex items-center gap-0.5">
         <Button variant="secondary" size="icon-sm" aria-label="Add marker" title={tip("Add marker", "T")} onClick={c.onAdd}><Plus /></Button>
         <ToolbarDivider />
@@ -292,11 +294,12 @@ function MarkerDrawer({ index, marker: m, onAdd, children }: { index: number; ma
         <p className="text-center text-sm text-muted-foreground">
           The beats come from the song itself. To set the BPM and time signature yourself, add a marker where that tempo starts: on the first downbeat to cover the whole song.
         </p>
-        <div className="flex justify-center">
+        <div className="flex flex-wrap justify-center gap-2">
           <Button variant="secondary" onClick={() => {
             onAdd()
             setOpen(false)
           }}><Plus />Add a marker here</Button>
+          <StartHereButton time={0} large />
         </div>
       </ResponsivePanel>
     )
@@ -311,7 +314,7 @@ function MarkerDrawer({ index, marker: m, onAdd, children }: { index: number; ma
         if (deleteMarker(index)) setOpen(false)
       }}><Trash2 /></Button>}
     >
-      <div className="flex justify-center"><KindSwitch marker={m} index={index} /></div>
+      <div className="flex flex-wrap items-center justify-center gap-2"><KindSwitch marker={m} index={index} /><StartHereButton time={m.time} large /></div>
       {m.kind === "manual" && (
         <>
           <Row>

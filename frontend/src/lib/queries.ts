@@ -3,7 +3,7 @@ import { toast } from "sonner"
 import { usePlayer } from "@/player/store"
 import { api, ApiError, isActive, isLinkImport, retryModel, type EntryEdit, type Model, type Setlist, type SetlistDetail, type SetlistPatch, type Song, type SongPage, type SongSort, type SongStatus, type User } from "@/lib/api"
 import { hasOfflineSetlists, offlineSetlist, rememberedMe, rememberMe, removeSetlistOffline } from "@/player/offline"
-import { entryFields, upNextSetlist, useUpNext } from "@/player/up-next"
+import { entryFields, setlistCountInChanged, upNextSetlist, useUpNext } from "@/player/up-next"
 
 export const keys = {
   me: ["me"] as const,
@@ -182,7 +182,7 @@ export function useSetlistActions() {
       const { id, ...body } = v
       return api.updateSetlist(id, body)
     },
-    // Shown (and heard: the gap, the count-in) at once; a failure puts the saved setlist back.
+    // Shown (and heard: the gap) at once; a failure puts the saved setlist back.
     onMutate: (v) => {
       const { id, ...patch } = v
       const before = qc.getQueryData<SetlistDetail>(keys.setlist(id))
@@ -218,7 +218,7 @@ export function useSetlistActions() {
           ...before,
           entries: v.entries.flatMap((e) => {
             const old = byId.get(e.id)
-            return old ? [{ ...old, transition: e.transition, notes: e.notes, count_in: e.count_in, start_s: e.start_s }] : []
+            return old ? [{ ...old, transition: e.transition, notes: e.notes, start_s: e.start_s }] : []
           }),
         })
         syncUpNext(qc.getQueryData<SetlistDetail>(keys.setlist(v.id))!)
@@ -244,10 +244,30 @@ export function useSetlistActions() {
     },
     onError: (e) => toast.error(message(e)),
   })
-  return { create, update, add, entries, remove }
+  /** Every song's count-in bars at once (each keeps its clicks a bar and tempo); the player follows once saved. */
+  const countIn = useMutation({
+    mutationFn: (v: { id: string; bars: number }) => api.setSetlistCountIn(v.id, v.bars),
+    onMutate: (v) => {
+      const before = qc.getQueryData<SetlistDetail>(keys.setlist(v.id))
+      if (before) {
+        const next = { ...before, entries: before.entries.map((e) => (e.settings ? { ...e, settings: { ...e.settings, count_in: { ...e.settings.count_in, bars: v.bars } } } : e)) }
+        qc.setQueryData<SetlistDetail>(keys.setlist(v.id), next)
+      }
+      return { before }
+    },
+    onSuccess: (d, v) => {
+      saved(d)
+      setlistCountInChanged(d, v.bars)
+    },
+    onError: (e, v, ctx) => {
+      if (ctx?.before) qc.setQueryData(keys.setlist(v.id), ctx.before)
+      toast.error(message(e))
+    },
+  })
+  return { create, update, add, entries, countIn, remove }
 }
 
-/** Changes to the setlist being played (transitions, the gap, count-ins, starts, titles) are brought into Up Next. */
+/** Changes to the setlist being played (transitions, the gap, starts, titles) are brought into Up Next. */
 function syncUpNext(d: SetlistDetail) {
   const s = useUpNext.getState()
   if (s.setlist?.id !== d.setlist.id) return

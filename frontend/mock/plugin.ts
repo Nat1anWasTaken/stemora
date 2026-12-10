@@ -63,9 +63,8 @@ export function mockApi(): Plugin {
   const songSettings = new Map<string, unknown>()
   let listeningSettings: unknown = null
   /** Setlists (docs/contract.md): entries hold song ids; the API view joins the songs. */
-  type MockCountIn = { bars: number | null; beats: number | null; bpm: number | null }
-  type MockEntry = { id: string; song_id: string; settings: unknown; transition: "continue" | "stop" | null; notes: string; count_in: MockCountIn; start_s: number }
-  type MockSetlist = { id: string; name: string; settings_source: string; transition: string; gap_s: number; count_in_bars: number; created_at: string; updated_at: string; entries: MockEntry[] }
+  type MockEntry = { id: string; song_id: string; settings: unknown; transition: "continue" | "stop" | null; notes: string; start_s: number }
+  type MockSetlist = { id: string; name: string; settings_source: string; transition: string; gap_s: number; created_at: string; updated_at: string; entries: MockEntry[] }
   const setlists: MockSetlist[] = []
   /** Drum-notation line breaks (bar start times) per song id (PUT /api/songs/{id}/drum-breaks). */
   const drumBreaks = new Map<string, number[]>()
@@ -282,16 +281,16 @@ export function mockApi(): Plugin {
           // ---- setlists
           const setlistView = (l: MockSetlist) => {
             const live = l.entries.filter((e) => songs.some((x) => x.id === e.song_id))
-            return { id: l.id, name: l.name, settings_source: l.settings_source, transition: l.transition, gap_s: l.gap_s, count_in_bars: l.count_in_bars, entry_count: live.length,
+            return { id: l.id, name: l.name, settings_source: l.settings_source, transition: l.transition, gap_s: l.gap_s, entry_count: live.length,
               duration_s: live.reduce((a, e) => a + (songs.find((x) => x.id === e.song_id)?.duration_s ?? 0), 0), created_at: l.created_at, updated_at: l.updated_at }
           }
           const setlistDetail = (l: MockSetlist) => ({ setlist: setlistView(l), entries: l.entries.flatMap((e) => {
             const song = songs.find((x) => x.id === e.song_id)
-            return song ? [{ id: e.id, song: publicSong(song), settings: e.settings, transition: e.transition, notes: e.notes, count_in: e.count_in, start_s: e.start_s }] : []
+            return song ? [{ id: e.id, song: publicSong(song), settings: e.settings, transition: e.transition, notes: e.notes, start_s: e.start_s }] : []
           }) })
           const appendSongs = (l: MockSetlist, ids: unknown) => {
             for (const id of Array.isArray(ids) ? ids : []) {
-              if (songs.some((x) => x.id === id)) l.entries.push({ id: randomUUID(), song_id: id as string, settings: songSettings.get(id as string) ?? null, transition: null, notes: "", count_in: { bars: null, beats: null, bpm: null }, start_s: 0 })
+              if (songs.some((x) => x.id === id)) l.entries.push({ id: randomUUID(), song_id: id as string, settings: songSettings.get(id as string) ?? null, transition: null, notes: "", start_s: 0 })
             }
             l.updated_at = iso(Date.now())
           }
@@ -302,13 +301,13 @@ export function mockApi(): Plugin {
               const name = typeof b.name === "string" ? b.name.trim() : ""
               if (!name) return err(res, 400, "invalid_name", "a setlist needs a name of 1 to 200 characters")
               const now = iso(Date.now())
-              const l: MockSetlist = { id: randomUUID(), name, settings_source: (b.settings_source as string) ?? "setlist", transition: (b.transition as string) ?? "stop", gap_s: typeof b.gap_s === "number" ? b.gap_s : 2, count_in_bars: typeof b.count_in_bars === "number" ? b.count_in_bars : 0, created_at: now, updated_at: now, entries: [] }
+              const l: MockSetlist = { id: randomUUID(), name, settings_source: (b.settings_source as string) ?? "setlist", transition: (b.transition as string) ?? "stop", gap_s: typeof b.gap_s === "number" ? b.gap_s : 2, created_at: now, updated_at: now, entries: [] }
               appendSongs(l, b.song_ids)
               setlists.push(l)
               return json(res, 200, setlistDetail(l))
             }
           }
-          const sm = /^\/api\/setlists\/([\w-]+)(?:\/(entries)(?:\/([\w-]+)\/settings)?)?$/.exec(path)
+          const sm = /^\/api\/setlists\/([\w-]+)(?:\/(entries|count-in)(?:\/([\w-]+)\/settings)?)?$/.exec(path)
           if (sm) {
             const l = setlists.find((x) => x.id === sm[1])
             if (!l) return err(res, 404, "not_found", "Setlist not found")
@@ -324,13 +323,19 @@ export function mockApi(): Plugin {
                   if (!(b.gap_s >= 0 && b.gap_s <= 60)) return err(res, 400, "invalid_gap", "the gap between songs is 0 to 60 seconds")
                   l.gap_s = b.gap_s
                 }
-                if (typeof b.count_in_bars === "number") {
-                  if (!(Number.isInteger(b.count_in_bars) && b.count_in_bars >= 0 && b.count_in_bars <= 8)) return err(res, 400, "invalid_count_in", "a count-in is 0 to 8 bars")
-                  l.count_in_bars = b.count_in_bars
-                }
                 l.updated_at = iso(Date.now())
                 return json(res, 200, setlistDetail(l))
               }
+            } else if (sm[2] === "count-in" && method === "PUT") {
+              // Every entry's count-in bars; an entry without a set gets a copy of its song's first.
+              const bars = (await readBody(req)).bars
+              if (!(Number.isInteger(bars) && bars >= 0 && bars <= 8)) return err(res, 400, "invalid_count_in", "a count-in is 0 to 8 bars")
+              for (const e of l.entries) {
+                const set = (e.settings ?? songSettings.get(e.song_id) ?? {}) as { count_in?: { beats?: number | null; bpm?: number | null } }
+                e.settings = { ...set, count_in: { beats: set.count_in?.beats ?? null, bpm: set.count_in?.bpm ?? null, bars } }
+              }
+              l.updated_at = iso(Date.now())
+              return json(res, 200, setlistDetail(l))
             } else if (sm[3] && method === "PUT") {
               const e = l.entries.find((x) => x.id === sm[3])
               if (!e) return err(res, 404, "not_found", "Entry not found")
@@ -340,13 +345,12 @@ export function mockApi(): Plugin {
               appendSongs(l, (await readBody(req)).song_ids)
               return json(res, 200, setlistDetail(l))
             } else if (method === "PUT") {
-              const list = ((await readBody(req)).entries ?? []) as { id: string; transition: "continue" | "stop" | null; notes?: string; count_in?: Partial<MockCountIn>; start_s?: number }[]
+              const list = ((await readBody(req)).entries ?? []) as { id: string; transition: "continue" | "stop" | null; notes?: string; start_s?: number }[]
               const next: MockEntry[] = []
               for (const e of list) {
                 const old = l.entries.find((x) => x.id === e.id)
                 if (!old || next.includes(old)) return err(res, 400, "invalid_entry", "unknown or repeated entry")
-                const count_in = e.count_in ? { bars: e.count_in.bars ?? null, beats: e.count_in.beats ?? null, bpm: e.count_in.bpm ?? null } : old.count_in
-                next.push({ ...old, transition: e.transition ?? null, notes: (e.notes ?? "").trim(), count_in, start_s: typeof e.start_s === "number" ? e.start_s : old.start_s })
+                next.push({ ...old, transition: e.transition ?? null, notes: (e.notes ?? "").trim(), start_s: typeof e.start_s === "number" ? e.start_s : old.start_s })
               }
               l.entries = next
               l.updated_at = iso(Date.now())

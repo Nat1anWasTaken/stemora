@@ -37,6 +37,8 @@ export type Scene = {
   grid: BeatGrid
   markers: TempoMarker[]
   selected: number | null
+  /** Where the song starts in the setlist being played (its flag says so), or null. */
+  start: number | null
   loop: { a: number; b: number } | null
   pendingA: number | null
   amp: number
@@ -46,6 +48,9 @@ export type Scene = {
 export type FlagBox = { index: number; x0: number; x1: number }
 
 export const flagLabel = (m: TempoMarker) => (m.kind === "manual" ? `${formatBpm(m.bpm)}  ${m.num}/${m.den}` : "Auto")
+
+/** Put before the flag of the marker the song starts at in a setlist. */
+export const START_FLAG = "▶ Start"
 
 /** What the tempo lane says while the song has no markers of its own. */
 const EMPTY_HINT = "Detected beats"
@@ -251,7 +256,7 @@ function drawMarkers(ctx: CanvasRenderingContext2D, s: Scene, c: Colors): FlagBo
   for (const i of order) {
     const m = markers[i]
     const x = Math.round(timeToX(vp, m.time)) + 0.5
-    const label = flagLabel(m)
+    const label = (s.start !== null && Math.abs(m.time - s.start) < 0.005 ? `${START_FLAG}  ` : "") + flagLabel(m)
     const w = Math.ceil(ctx.measureText(label).width) + 14
     if (x + w < 0 || x > vp.width) continue
     const on = i === s.selected

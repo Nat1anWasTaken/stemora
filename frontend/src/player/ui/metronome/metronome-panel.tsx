@@ -3,6 +3,9 @@ import { ResponsivePanel } from "@/components/app/responsive-panel"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { usePlayer } from "@/player/store"
+import { CountInFields } from "@/player/ui/count-in-fields"
+import { SOURCE_LABEL, useEffectiveSource } from "@/player/ui/settings-source"
+import { usePosition } from "@/player/ui/use-position"
 import { speedFor, tempoMarking, tempoRange, tempoUnit, tempoValue } from "@/player/tempo"
 import { AutoClickNote, ClickPatternGrid } from "@/player/ui/metronome/click-pattern"
 import { MarkerNavigator } from "@/player/ui/metronome/marker-navigator"
@@ -12,7 +15,7 @@ import { ShiftUnavailable } from "@/player/ui/practice-sheets"
 import { TickDial } from "@/player/ui/tick-dial"
 import { usePlayheadTempo } from "@/player/ui/use-playhead-tempo"
 
-type Tab = "click" | "speed"
+type Tab = "click" | "speed" | "count-in"
 
 /** The click pattern of the marker under the playhead (or the note for an auto marker), and the sound. */
 function ClickTab({ index }: { index: number }) {
@@ -55,8 +58,29 @@ function SpeedTab() {
 }
 
 /**
+ * The count-in of the settings set being heard: clicks before the song when Play is pressed (from the playhead, so in
+ * the meter and tempo of the bar there unless set) and when Up Next starts the song by itself.
+ */
+function CountInTab() {
+  const countIn = usePlayer((s) => s.countIn)
+  const grid = usePlayer((s) => s.grid)
+  const speed = usePlayer((s) => s.speed)
+  const pos = usePosition(true, 0.25)
+  const { source } = useEffectiveSource()
+  const { setCountIn } = usePlayer.getState()
+  return (
+    <>
+      <CountInFields value={countIn} onChange={setCountIn} grid={grid} pos={pos} speed={speed} />
+      <p className="text-xs text-muted-foreground">
+        Plays when you press Play and before this song when Up Next starts it. Kept in {SOURCE_LABEL[source]}.
+      </p>
+    </>
+  )
+}
+
+/**
  * Metronome: on/off in the header, then the tempo marker under the playhead (‹ › seek between markers) with its
- * click pattern and sound, or the speed dial.
+ * click pattern and sound, the speed dial, or the count-in.
  */
 export function MetronomePanel({ trigger }: { trigger: ReactElement }) {
   const enabled = usePlayer((s) => s.metronome)
@@ -69,10 +93,11 @@ export function MetronomePanel({ trigger }: { trigger: ReactElement }) {
         <TabsList variant="segmented" aria-label="Metronome view">
           <TabsTrigger value="click">Click</TabsTrigger>
           <TabsTrigger value="speed">Speed</TabsTrigger>
+          <TabsTrigger value="count-in">Count-in</TabsTrigger>
         </TabsList>
       </Tabs>
       <MarkerNavigator index={index} />
-      {tab === "click" ? <ClickTab index={index} /> : <SpeedTab />}
+      {tab === "click" ? <ClickTab index={index} /> : tab === "speed" ? <SpeedTab /> : <CountInTab />}
     </ResponsivePanel>
   )
 }

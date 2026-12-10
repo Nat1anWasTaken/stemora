@@ -11,8 +11,9 @@ built yet.
 
 ## Settings
 A *settings set* holds the playback preferences: the mixer (volume, mute, solo per stem), speed (a multiplier), key
-(semitones relative to the original, plus the key switch), which stems follow the key, the metronome click on/off and
-the click sound. Speed and key are relative so a set can apply to any song.
+(semitones relative to the original, plus the key switch), which stems follow the key, the metronome click on/off, the
+click sound and the count-in (bars, and optionally clicks a bar and tempo). Speed, key and the count-in are relative so
+a set can apply to any song: a count-in that leaves its clicks a bar or tempo unset takes them from the song.
 
 What belongs to the song itself is never part of a set: the tempo map, its click patterns, drum line breaks and the
 analysis. They always come from the song.
@@ -59,8 +60,9 @@ Same kind of thing, same component; one home per control; settings are edited in
 | Next / previous song | mini player, Up Next panel, lock screen, command palette | Media Session, `useCommands` |
 | Mini player | above the bottom nav on phones, bottom of the main area on desktop | `glass`, like the nav |
 | Setlists | Library tab; a setlist page with Play, Perform, Setlist settings and an options menu; entry menus | `pill` tabs, `ActionMenu` |
-| Setlist settings (play with, after each song, gap, count-in bars) | setlist page header, and "Count-in & gap" in Stage view | `ResponsivePanel` |
-| A song's count-in and start | "Count-in and start…" in its entry menu | `ResponsiveDialog` |
+| Setlist settings (play with, after each song, gap, every song's count-in) | setlist page header, and "Count-in & gap" in Stage view | `ResponsivePanel` |
+| The count-in of the set being heard | Metronome panel, Count-in tab (player and Stage view) | `ResponsivePanel` tab |
+| Where a setlist song starts | "Start here" on the tempo marker picked in the Tempo view (toolbar on desktop, the marker's panel on phones); "Start and count-in…" in its entry menu | toggle button, `ResponsiveDialog` |
 | A song that stops | the next song is loaded paused, shown in the player, mini player and Stage view | — |
 
 The transport row keeps its five practice buttons; previous/next song do not go there (seven 44 px buttons do not fit a
@@ -94,12 +96,20 @@ sample-accurately and also in a background tab, rather than when the page hears 
 change or a loop on the current song reschedules or cancels it; pausing during the gap cancels it. Songs outside a
 setlist play on with no gap. A song that was not loaded in time still keeps the gap when it can, counted from the end.
 
-**Count-in and start.** A setlist has a count-in of 0-8 bars (0 = none). Each entry may set its own bars, clicks a bar
-and tempo (as heard, so the entry's speed does not change a set tempo); left unset, the clicks a bar and the tempo are
-those of the bar the song starts in, heard at its speed. An entry can also start at one of its song's tempo markers
-(`start_s`): the song is shown there, Previous returns there, and the count-in takes that bar's meter and tempo. The
-count-in plays before a setlist song that starts by itself and before Play in Stage view, through the metronome's
-sound, beat 1 of every bar accented.
+**Count-in and start.** The count-in is part of the settings set, so it follows the settings source like the rest: a
+song's own set has one for practice, a setlist entry's set has one for that performance (copied from the song's when
+the song is added), and the listening set has one (usually off). A count-in is 0-8 bars (0 = none), with clicks a bar
+and tempo (as heard, so the set's speed does not change a set tempo); left unset, those are the meter and tempo of the
+bar being started, heard at the set's speed. It is changed in the Metronome panel's Count-in tab, which writes to the
+set being heard. It plays when Play is pressed (from the playhead; not when a scrub resumes playback) and before a song
+that Up Next starts by itself, through the metronome's sound, beat 1 of every bar accented. The setlist settings can set
+every entry's bars at once (`PUT /api/setlists/{id}/count-in`), each keeping its clicks a bar and tempo; with another
+settings source the setlist has no say in the count-in.
+
+A setlist entry can also start at one of its song's tempo markers (`start_s`): the song is shown there, Previous
+returns there, and the count-in takes that bar's meter and tempo. While the song plays from the setlist, the marker
+picked in the Tempo view has a "Start here" toggle (pressed when the song starts there; pressing it again goes back to
+the beginning), and that marker's flag reads "▶ Start".
 
 ## Offline
 "Make available offline" on a setlist keeps every ready song's stems, peaks, analysis and details in Cache Storage

@@ -1,5 +1,6 @@
 import type { PlaybackSettings } from "@/lib/api"
 import { CLICK_SOUNDS, DEFAULT_CLICK_SOUND, loadClickSound } from "@/player/click-sounds"
+import { NO_COUNT_IN, parseCountIn, sameCountIn } from "@/player/count-in"
 import { defaultMixer } from "@/player/mixer"
 import { parseMixer } from "@/player/mixerStorage"
 import { MAX_SEMITONES, MAX_SPEED, MIN_SPEED } from "@/player/tempo"
@@ -14,7 +15,7 @@ import { DEFAULT_TRANSPOSED, loadTransposed, parseTransposed } from "@/player/tr
 export type { PlaybackSettings }
 
 export function defaultSettings(): PlaybackSettings {
-  return { mixer: defaultMixer(), speed: 1, semitones: 0, key_enabled: true, transposed: [...DEFAULT_TRANSPOSED], metronome: false, click_sound: DEFAULT_CLICK_SOUND }
+  return { mixer: defaultMixer(), speed: 1, semitones: 0, key_enabled: true, transposed: [...DEFAULT_TRANSPOSED], metronome: false, click_sound: DEFAULT_CLICK_SOUND, count_in: { ...NO_COUNT_IN } }
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null)
@@ -36,6 +37,7 @@ export function parseSettings(raw: unknown): PlaybackSettings {
     transposed: Array.isArray(r.transposed) ? parseTransposed(r.transposed) : d.transposed,
     metronome: bool(r.metronome, false),
     click_sound: click,
+    count_in: parseCountIn(r.count_in),
   }
 }
 
@@ -52,7 +54,8 @@ export function sameSettings(a: PlaybackSettings, b: PlaybackSettings): boolean 
     a.key_enabled === b.key_enabled &&
     list(a.transposed, b.transposed) &&
     a.metronome === b.metronome &&
-    a.click_sound === b.click_sound
+    a.click_sound === b.click_sound &&
+    sameCountIn(a.count_in, b.count_in)
   )
 }
 

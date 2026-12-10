@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 import { CircleCheck, CloudDownload, Hash, Loader2, Lock, LockOpen, Metronome, Pause, Play, SkipBack, SkipForward, SlidersHorizontal, TriangleAlert, X } from "lucide-react"
-import { describeTransition, gapOf, SetlistSettingsPanel } from "@/components/app/setlist-live"
+import { describeTransition, gapOf, SetlistSettingsPanel, sharedCountInBars } from "@/components/app/setlist-live"
 import { Button } from "@/components/ui/button"
 import { useCommands } from "@/hooks/use-commands"
 import { useThemeColor } from "@/hooks/use-theme-color"
@@ -10,9 +10,9 @@ import { formatClock } from "@/lib/format"
 import { useSetlist, useSetlistActions } from "@/lib/queries"
 import { cn } from "@/lib/utils"
 import { transposeChord } from "@/player/analysis"
-import { countInClicks, countInPlan, describeCountIn, formatSeconds } from "@/player/count-in"
+import { activeCountIn, countInPlan, describeCountIn, formatSeconds } from "@/player/count-in"
 import { isOfflineSetlist } from "@/player/offline"
-import { getLeadIn, getPosition, getTimeToEnd, usePlayer, type NextSong } from "@/player/store"
+import { getLeadIn, getTimeToEnd, usePlayer, type NextSong } from "@/player/store"
 import { heardSemitones, signed } from "@/player/transpose"
 import { MetronomePanel } from "@/player/ui/metronome/metronome-panel"
 import { usePlayerEnvironment } from "@/player/ui/player"
@@ -107,7 +107,7 @@ function Clock() {
 
 /**
  * Stage view (docs/playback.md): a setlist on stage. Large type, the next song, a touch lock, the screen kept on and
- * page-turner pedals (PageDown / PageUp, or the arrow keys) for next and previous; an optional count-in before a song.
+ * page-turner pedals (PageDown / PageUp, or the arrow keys) for next and previous; each song's count-in before it.
  * Plays through Up Next like everywhere else, so leaving keeps the set going in the mini player.
  */
 export function StagePage() {
@@ -128,9 +128,10 @@ export function StagePage() {
   const [locked, setLocked] = useState(false)
   const nextSong = usePlayer((s) => s.next)
   const grid = usePlayer((s) => s.grid)
+  const countIn = usePlayer((s) => s.countIn)
   const upNextKey = usePlayer((s) => s.upNextKey)
   const upSetlist = useUpNext((s) => s.setlist)
-  const { update } = useSetlistActions()
+  const { countIn: setEveryCountIn } = useSetlistActions()
   usePlayerEnvironment()
   useThemeColor("--sheet-top")
   useWakeLock()
@@ -149,23 +150,23 @@ export function StagePage() {
   const entry = d?.entries.find((e) => e.id === item?.entryId)
   const nextEntry = d?.entries.find((e) => e.id === next?.entryId)
   const ready = status === "ready"
-  // How this song comes in (its start and count-in) and what follows it, with the exact seconds.
+  // How this song comes in (its start, and the count-in of the set it plays with) and what follows it, exactly.
   const entrance = here ? entranceOf(item, upSetlist) : null
-  const plan = entrance?.countIn ? countInPlan(grid, entrance.start, speed, entrance.countIn) : null
+  const spec = activeCountIn(countIn)
+  const plan = entrance && spec ? countInPlan(grid, entrance.start, speed, spec) : null
   const playsOn = here && !!next && transitionAfter(items, index, upSetlist) === "continue"
-  const nextEntrance = playsOn ? entranceOf(next, upSetlist) : null
+  const nextCountsIn = !!next && nextSong?.key === next.key && nextSong.countIn.bars > 0
   const shown = here && item?.key === upNextKey
   const leadIn = useFrameValue(() => getLeadIn(), (l) => (l ? `${Math.ceil(l.song * 10)}:${l.clicks.filter((c) => c <= 0).length}` : ""), shown && playing)
   const toNext = useFrameValue(() => getTimeToEnd(), (t) => (t === null ? "" : String(t >= 60 ? Math.ceil(t) : Math.ceil(t * 10))), playsOn && playing && !leadIn)
 
   const toggle = () => {
     const p = usePlayer.getState()
-    if (p.playing) return p.pause()
-    const s = useUpNext.getState()
-    const e = entranceOf(s.items[s.index], s.setlist)
-    p.play(e.countIn ? countInClicks(p.grid, getPosition(), p.speed, e.countIn) : [])
+    if (p.playing) p.pause()
+    else p.play()
   }
-  const countInBars = d?.setlist.count_in_bars ?? 0
+  const everyBars = d ? sharedCountInBars(d) : null
+  const ownSets = d?.setlist.settings_source === "setlist"
   useCommands(() => [
     { id: "stage.toggle", title: "Play / pause", group: "Stage", keywords: ["start", "stop"], shortcut: "Space", enabled: () => usePlayer.getState().status === "ready", run: toggle },
     { id: "stage.next", title: "Next song", group: "Stage", keywords: ["pedal", "skip"], shortcut: "PageDown", run: upNext.next },
@@ -173,7 +174,7 @@ export function StagePage() {
     { id: "stage.previous", title: "Previous song", group: "Stage", keywords: ["pedal", "back"], shortcut: "PageUp", run: upNext.previous },
     { id: "stage.previous-arrow", title: "Previous song (arrow)", group: "Stage", keywords: ["pedal"], shortcut: "ArrowLeft", run: upNext.previous },
     { id: "stage.lock", title: locked ? "Unlock the screen" : "Lock the screen", group: "Stage", keywords: ["touch"], run: () => setLocked((l) => !l) },
-    { id: "stage.count-in", title: countInBars > 0 ? "Turn the setlist's count-in off" : "Turn a one-bar count-in on", group: "Stage", keywords: ["click", "metronome"], enabled: () => !!d, run: () => d && update.mutate({ id: d.setlist.id, count_in_bars: countInBars > 0 ? 0 : 1 }) },
+    { id: "stage.count-in", title: everyBars === 0 ? "Count in every song for one bar" : "Turn every song's count-in off", group: "Stage", keywords: ["click", "metronome"], enabled: () => !!d && ownSets, run: () => d && setEveryCountIn.mutate({ id: d.setlist.id, bars: everyBars === 0 ? 1 : 0 }) },
     { id: "stage.exit", title: "Leave stage view", group: "Stage", keywords: ["exit", "close"], shortcut: "Escape", run: () => nav(`/setlists/${id}`) },
   ], "view")
 
@@ -235,8 +236,8 @@ export function StagePage() {
         <div className="flex flex-col gap-1 border-t border-border pt-4">
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground tabular-nums">
             <span>Next</span>
-            {next && d && <span>{describeTransition(transitionAfter(items, index, upSetlist), d.setlist)}{nextEntrance?.countIn ? ", with a count-in" : ""}</span>}
-            {toNext !== null && <span className="text-foreground">{nextEntrance?.countIn ? "Count-in" : "Starts"} in {countdown(toNext + gapAfter(upSetlist))}</span>}
+            {next && d && <span>{describeTransition(transitionAfter(items, index, upSetlist), d.setlist)}{nextCountsIn ? ", with a count-in" : ""}</span>}
+            {toNext !== null && <span className="text-foreground">{nextCountsIn ? "Count-in" : "Starts"} in {countdown(toNext + gapAfter(upSetlist))}</span>}
             {next && nextSong?.key === next.key && <NextStatus next={nextSong} />}
           </span>
           <span className="truncate text-2xl font-semibold md:text-3xl">{next?.title ?? "End of the set"}</span>
@@ -256,10 +257,10 @@ export function StagePage() {
           {d && (
             <SetlistSettingsPanel
               d={d}
-              trigger={<Button variant="toggle" size="lg" aria-pressed={countInBars > 0 || d.setlist.transition === "continue"} aria-label={`Setlist settings: ${countInBars > 0 ? `${countInBars}-bar count-in` : "no count-in"}, ${formatSeconds(gapOf(d.setlist))} gap`} disabled={locked}><SlidersHorizontal />Count-in &amp; gap</Button>}
+              trigger={<Button variant="toggle" size="lg" aria-pressed={d.setlist.transition === "continue"} aria-label={`Setlist settings: ${describeTransition(d.setlist.transition, d.setlist).toLowerCase()}, ${formatSeconds(gapOf(d.setlist))} gap`} disabled={locked}><SlidersHorizontal />Count-in &amp; gap</Button>}
             />
           )}
-          <MetronomePanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Metronome and tempo" aria-pressed={metronome || speed !== 1} disabled={locked}><Metronome /></Button>} />
+          <MetronomePanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Metronome, tempo and count-in" aria-pressed={metronome || speed !== 1 || countIn.bars > 0} disabled={locked}><Metronome /></Button>} />
           <KeyPanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Key" aria-pressed={semitones !== 0} disabled={locked}><Hash /></Button>} />
         </div>
       </footer>

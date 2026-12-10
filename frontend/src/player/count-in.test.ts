@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { countInClicks, countInPlan, countInSpec, describeCountIn, formatSeconds, startOptions } from "@/player/count-in"
+import { countInClicks, countInPlan, parseCountIn, activeCountIn, describeCountIn, formatSeconds, startOptions } from "@/player/count-in"
 
 const grid = { beats: [], bars: [{ bar: 1, start: 0, end: 2, first: 0, count: 4, den: 4, auto: false }, { bar: 2, start: 2, end: 3.5, first: 4, count: 3, den: 4, auto: false }] }
 const none = { beats: [], bars: [] }
@@ -36,12 +36,15 @@ describe("countInPlan", () => {
   })
 })
 
-describe("countInSpec", () => {
-  it("takes the entry's bars, else the setlist's, and is off at 0", () => {
-    expect(countInSpec({ bars: null, beats: 3, bpm: null }, 2)).toEqual({ bars: 2, beats: 3, bpm: null })
-    expect(countInSpec({ bars: 0, beats: null, bpm: null }, 2)).toBeNull()
-    expect(countInSpec({ bars: 1, beats: null, bpm: 90 }, 0)).toEqual({ bars: 1, beats: null, bpm: 90 })
-    expect(countInSpec(undefined, 0)).toBeNull()
+describe("parseCountIn", () => {
+  it("fills, clamps and drops out-of-range values like the server", () => {
+    expect(parseCountIn(undefined)).toEqual({ bars: 0, beats: null, bpm: null })
+    expect(parseCountIn({ bars: 12, beats: 0, bpm: 900 })).toEqual({ bars: 8, beats: null, bpm: null })
+    expect(parseCountIn({ bars: 2, beats: 3, bpm: 96.504 })).toEqual({ bars: 2, beats: 3, bpm: 96.5 })
+  })
+  it("is active only with bars", () => {
+    expect(activeCountIn({ bars: 0, beats: 3, bpm: null })).toBeNull()
+    expect(activeCountIn({ bars: 1, beats: null, bpm: 90 })).toEqual({ bars: 1, beats: null, bpm: 90 })
   })
 })
 

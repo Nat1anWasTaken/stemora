@@ -793,7 +793,10 @@ async fn detail(
         .await?;
     let tempo_markers: Value =
         serde_json::from_str(&tempo_markers).unwrap_or_else(|_| default_tempo_markers());
-    let settings: Option<Value> = settings.and_then(|s| serde_json::from_str(&s).ok());
+    // Normalised on the way out too, so a set saved before a field existed reads back complete.
+    let settings: Option<Value> = settings
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .map(|v| crate::settings::normalize(&v));
     let (mut stems, mut peaks_url, mut analysis_url) = (Vec::new(), None, None);
     if song.status == SongStatus::Ready.as_str() {
         let rows: Vec<StemRow> = sqlx::query_as("SELECT * FROM stems WHERE song_id = $1")
