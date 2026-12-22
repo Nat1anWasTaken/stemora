@@ -4,7 +4,7 @@ vi.mock("@/player/store", () => ({ usePlayer: { getState: () => ({}), subscribe:
 vi.mock("@/lib/query-client", () => ({ queryClient: {} }))
 vi.mock("@/player/offline", () => ({ offlineDetail: async () => null, offlineSetlist: async () => null }))
 
-const { effectiveSource, entranceOf, gapAfter, insertNext, moveItem, removeItem, transitionAfter } = await import("@/player/up-next")
+const { effectiveSource, entranceOf, gapAfter, insertNext, moveItem, removeItem, removePlayed, transitionAfter } = await import("@/player/up-next")
 
 const it_ = (key: string, extra = {}) => ({ key, songId: key, title: key, ...extra })
 const list = { items: [it_("a"), it_("b"), it_("c")], index: 1 }
@@ -17,6 +17,13 @@ describe("Up Next lists", () => {
   it("removes others but never the current one", () => {
     expect(removeItem(list, "b")).toBe(list)
     expect(removeItem(list, "a")).toEqual({ items: [it_("b"), it_("c")], index: 0 })
+  })
+  it("removes the songs before the current one", () => {
+    expect(removePlayed(list)).toEqual({ items: [it_("b"), it_("c")], index: 0 })
+    const first = { ...list, index: 0 }
+    expect(removePlayed(first)).toBe(first)
+    const none = { ...list, index: -1 }
+    expect(removePlayed(none)).toBe(none)
   })
   it("moves items and follows the current one", () => {
     expect(moveItem(list, "c", -1)).toEqual({ items: [it_("a"), it_("c"), it_("b")], index: 2 })
