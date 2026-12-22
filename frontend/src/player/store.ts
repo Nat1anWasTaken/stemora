@@ -9,6 +9,7 @@ import type { CountInClick } from "@/player/engine"
 import { countInClicks, type CountInSpec } from "@/player/count-in"
 import { fetchAnalysis, type Analysis } from "@/player/analysis"
 import { computePeaks, fetchPeaks, type Peaks } from "@/player/peaks"
+import { clampTarget, constantSpeed, planFor, sectionAt, type SpeedPlan } from "@/player/speed-plan"
 import { MAX_SEMITONES, MAX_SPEED, MIN_SPEED } from "@/player/tempo"
 import { loadClickSound, saveClickSound } from "@/player/click-sounds"
 import { clampOffset, loadOutputOffset, saveOutputOffset } from "@/player/output-latency"
@@ -99,8 +100,14 @@ type PlayerState = {
   clickSound: string
   /** This browser's correction to the reported output latency, in ms (see output-latency.ts); not a song setting. */
   outputOffset: number
-  /** Playback speed, 1 = original tempo. */
+  /** Playback speed heard now, 1 = original tempo. With a target tempo it follows the section under the playhead. */
   speed: number
+  /** Fixed BPM: the tempo every section is brought to, or null to play at one speed. */
+  targetBpm: number | null
+  /** Whether a target out of reach is aimed at in half or double time. */
+  halfDoubleTime: boolean
+  /** The speeds along the song that come of these (see speed-plan.ts). */
+  speeds: SpeedPlan
   /** Key change in semitones, as set on the dial (kept while the key switch is off). */
   semitones: number
   /** The key switch: whether `semitones` is heard. Off plays the original key, for comparing against the transposed one. */
@@ -138,7 +145,11 @@ type PlayerState = {
   setMetronome: (enabled: boolean) => void
   setClickSound: (id: string) => void
   setOutputOffset: (ms: number) => void
+  /** One speed for the whole song (ends a fixed BPM). */
   setSpeed: (speed: number) => void
+  /** Fixes the tempo; null goes back to one speed, the one heard now. */
+  setTargetBpm: (bpm: number | null) => void
+  setHalfDoubleTime: (enabled: boolean) => void
   /** Sets the dial; also turns the key switch on, so a turn of the dial is always heard. */
   setSemitones: (n: number) => void
   setKeyEnabled: (enabled: boolean) => void
@@ -157,9 +168,12 @@ type PlayerState = {
 }
 
 /** The playback settings set the player is on now (what docs/playback.md calls a settings set). */
-export const settingsOf = (s: Pick<PlayerState, "mixer" | "speed" | "semitones" | "keyEnabled" | "transposed" | "metronome" | "clickSound">): PlaybackSettings => ({
+export const settingsOf = (s: Pick<PlayerState, "mixer" | "speed" | "targetBpm" | "halfDoubleTime" | "semitones" | "keyEnabled" | "transposed" | "metronome" | "clickSound">): PlaybackSettings => ({
   mixer: s.mixer,
-  speed: s.speed,
+  // Worked out per section when there is a target, so not a setting then.
+  speed: s.targetBpm === null ? s.speed : 1,
+  target_bpm: s.targetBpm,
+  half_double_time: s.halfDoubleTime,
   semitones: s.semitones,
   key_enabled: s.keyEnabled,
   transposed: s.transposed,
@@ -177,6 +191,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const { semitones, keyEnabled, transposed } = get()
     engine?.setPitch(heardSemitones(semitones, keyEnabled), transposed)
   }
+  /** Works out the speeds again: the settings or, with a target tempo, the tempo map changed. */
+  const applySpeed = () => {
+    const st = get()
+    const speeds = planFor(settingsOf(st), st.markers, st.grid)
+    engine?.setSpeeds(speeds)
+    set({ speeds, speed: engine?.currentSpeed ?? speeds[0].speed })
+  }
   const applyLoop = (loop: LoopRegion | null) => {
     set({ loop })
     engine?.setLoop(loop)
@@ -187,6 +208,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const grid = buildGrid(markers, analysis, duration)
     set({ grid })
     engine?.setClicks(markerClicks(grid, markers, duration))
+    if (get().targetBpm !== null) applySpeed()
   }
   /** A new tempo map and its grid in one update, so subscribers never see one without the other. */
   const showMarkers = (markers: TempoMarker[], draft: boolean) => {
@@ -194,6 +216,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const grid = buildGrid(markers, analysis, duration)
     set({ markers, grid, markersDraft: draft, markerEdits: draft ? markerEdits : markerEdits + 1, canUndo: past.length > 0, canRedo: future.length > 0 })
     engine?.setClicks(markerClicks(grid, markers, duration))
+    if (!draft && get().targetBpm !== null) applySpeed()
   }
 
   return {
@@ -215,6 +238,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
     clickSound: loadClickSound(),
     outputOffset: loadOutputOffset(),
     speed: 1,
+    targetBpm: null,
+    halfDoubleTime: true,
+    speeds: constantSpeed(1),
     semitones: 0,
     keyEnabled: true,
     transposed: loadTransposed(),
@@ -242,8 +268,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       past = []
       future = []
       // The song record's length lets the charts and tempo map show before the stems are decoded.
-      set({ songId: detail.song.id, upNextKey: opts.key ?? null, detail, settingsScope: scope, settingsServer: server, status: "loading", loadProgress: 0, error: null, mixer, duration: detail.song.duration_s ?? 0, loop: null, pendingA: null, playing: false, peaks: null, analysis: null, speed: s.speed, semitones: s.semitones, keyEnabled: s.key_enabled, transposed: s.transposed, metronome: s.metronome, clickSound: s.click_sound, canShift: null, markers: normalizeMarkers(detail.tempo_markers ?? defaultMarkers()), canUndo: false, canRedo: false })
-      e.setSpeed(s.speed)
+      set({ songId: detail.song.id, upNextKey: opts.key ?? null, detail, settingsScope: scope, settingsServer: server, status: "loading", loadProgress: 0, error: null, mixer, duration: detail.song.duration_s ?? 0, loop: null, pendingA: null, playing: false, peaks: null, analysis: null, speed: s.speed, targetBpm: s.target_bpm, halfDoubleTime: s.half_double_time, semitones: s.semitones, keyEnabled: s.key_enabled, transposed: s.transposed, metronome: s.metronome, clickSound: s.click_sound, canShift: null, markers: normalizeMarkers(detail.tempo_markers ?? defaultMarkers()), canUndo: false, canRedo: false })
+      applySpeed()
       e.setMetronome(get().metronome)
       e.setClickSound(get().clickSound)
       e.setOutputOffset(get().outputOffset)
@@ -274,8 +300,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
         applyGrid()
         if (opts.entrance) e.seek(opts.entrance.start)
         if (!opts.autoplay) return
-        // A count-in from the song's own meter needs its detected beats when the tempo map leaves them to the analysis.
-        if (opts.entrance?.countIn && !get().analysis) await Promise.race([analysisPromise, new Promise((r) => setTimeout(r, 3000))])
+        // A count-in from the song's own meter and a fixed BPM need its detected beats when the tempo map leaves them to
+        // the analysis.
+        if ((opts.entrance?.countIn || get().targetBpm !== null) && !get().analysis) await Promise.race([analysisPromise, new Promise((r) => setTimeout(r, 3000))])
         if (engine !== e) return
         enter(e, opts.entrance, notBefore)
       } catch (err) {
@@ -295,7 +322,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (!opts?.keepAlive) stopKeepAlive()
       past = []
       future = []
-      set({ songId: null, upNextKey: null, detail: null, settingsScope: null, settingsServer: null, status: "idle", playing: false, duration: 0, loop: null, pendingA: null, peaks: null, analysis: null, speed: 1, semitones: 0, keyEnabled: true, markers: defaultMarkers(), grid: { beats: [], bars: [] }, canUndo: false, canRedo: false })
+      set({ songId: null, upNextKey: null, detail: null, settingsScope: null, settingsServer: null, status: "idle", playing: false, duration: 0, loop: null, pendingA: null, peaks: null, analysis: null, speed: 1, targetBpm: null, speeds: constantSpeed(1), semitones: 0, keyEnabled: true, markers: defaultMarkers(), grid: { beats: [], bars: [] }, canUndo: false, canRedo: false })
     },
     play(countIn) {
       if (!engine || get().status !== "ready") return
@@ -305,9 +332,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
       e.play(countIn).catch(() => engine === e && set({ playing: false }))
     },
     applySettings(st, scope, server) {
-      set({ mixer: st.mixer, speed: st.speed, semitones: st.semitones, keyEnabled: st.key_enabled, transposed: st.transposed, metronome: st.metronome, clickSound: st.click_sound, settingsScope: scope, settingsServer: server })
+      set({ mixer: st.mixer, speed: st.speed, targetBpm: st.target_bpm, halfDoubleTime: st.half_double_time, semitones: st.semitones, keyEnabled: st.key_enabled, transposed: st.transposed, metronome: st.metronome, clickSound: st.click_sound, settingsScope: scope, settingsServer: server })
       engine?.setMixer(st.mixer)
-      engine?.setSpeed(st.speed)
+      applySpeed()
       engine?.setMetronome(st.metronome)
       engine?.setClickSound(st.click_sound)
       applyKey()
@@ -367,9 +394,16 @@ export const usePlayer = create<PlayerState>((set, get) => {
       standby?.engine.setOutputOffset(outputOffset)
     },
     setSpeed(speed) {
-      const s = Math.min(MAX_SPEED, Math.max(MIN_SPEED, speed))
-      set({ speed: s })
-      engine?.setSpeed(s)
+      set({ speed: Math.min(MAX_SPEED, Math.max(MIN_SPEED, speed)), targetBpm: null })
+      applySpeed()
+    },
+    setTargetBpm(bpm) {
+      set({ targetBpm: bpm === null ? null : clampTarget(bpm) })
+      applySpeed()
+    },
+    setHalfDoubleTime(enabled) {
+      set({ halfDoubleTime: enabled })
+      applySpeed()
     },
     setSemitones(n) {
       const st = Math.min(MAX_SEMITONES, Math.max(-MAX_SEMITONES, Math.round(n)))
@@ -427,6 +461,7 @@ function wire(e: StemEngine) {
     usePlayer.setState({ playing: false })
     if (!songEnded()) stopKeepAlive()
   }
+  e.onSpeedChange = (speed) => engine === e && usePlayer.setState({ speed })
   e.onEndChange = (end) => {
     if (engine !== e) return
     endAt = end
@@ -439,8 +474,8 @@ function wire(e: StemEngine) {
  * than context time `notBefore`. Outside a tap, so it relies on the context and keep-alive element still running.
  */
 function enter(e: StemEngine, entrance: Entrance | undefined, notBefore = 0) {
-  const { grid, speed } = usePlayer.getState()
-  const clicks = entrance?.countIn ? countInClicks(grid, e.position, speed, entrance.countIn) : []
+  const { grid } = usePlayer.getState()
+  const clicks = entrance?.countIn ? countInClicks(grid, e.position, e.currentSpeed, entrance.countIn) : []
   const lead = Math.max(0, ...clicks.map((c) => c.before))
   startKeepAlive()
   usePlayer.setState({ playing: true })
@@ -464,10 +499,11 @@ type Standby = {
   peaks: Peaks | null
   markers: TempoMarker[]
   grid: BeatGrid
+  speeds: SpeedPlan
   canShift: boolean | null
 }
 let standby: Standby | null = null
-/** What the standby engine is scheduled to (its start, entrance and speed), null when it is not. */
+/** What the standby engine is scheduled to (its start, entrance and speeds), null when it is not. */
 let handoffSig: string | null = null
 
 export const standbyKey = () => standby?.key ?? null
@@ -476,9 +512,11 @@ const setNext = (sb: Standby, p: Partial<NextSong>) => {
   if (standby === sb) usePlayer.setState((st) => ({ next: st.next ? { ...st.next, ...p } : st.next }))
 }
 
-/** Gives an engine a settings set before it plays. */
-function configure(e: StemEngine, s: PlaybackSettings) {
-  e.setSpeed(s.speed)
+/** Gives the next song's engine its settings set; a fixed BPM waits for its beat grid. */
+function configure(sb: Standby) {
+  const { engine: e, settings: s } = sb
+  sb.speeds = planFor(s, sb.markers, sb.grid)
+  e.setSpeeds(sb.speeds)
   e.setMetronome(s.metronome)
   e.setClickSound(s.click_sound)
   e.setOutputOffset(usePlayer.getState().outputOffset)
@@ -496,7 +534,6 @@ export function prepareStandby(key: string, title: string, detail: SongDetail, o
   dropStandby()
   const settings = opts.settings ?? initialSettings(detail.song.id, detail.settings)
   const e = new StemEngine()
-  configure(e, settings)
   const sb: Standby = {
     key,
     engine: e,
@@ -511,8 +548,10 @@ export function prepareStandby(key: string, title: string, detail: SongDetail, o
     peaks: null,
     markers: [],
     grid: { beats: [], bars: [] },
+    speeds: constantSpeed(1),
     canShift: null,
   }
+  configure(sb)
   standby = sb
   usePlayer.setState({ next: { key, title, status: "loading", progress: 0, error: null } })
   sb.ready = (async () => {
@@ -528,14 +567,15 @@ export function prepareStandby(key: string, title: string, detail: SongDetail, o
         const peaksPromise = src.peaks ? fetchPeaks(src.peaks) : Promise.resolve(null)
         await e.load(src.stems, (p) => setNext(sb, { progress: Math.min(0.99, p) }), sb.abort.signal)
         const [analysis, peaks, canShift] = await Promise.all([analysisPromise, peaksPromise, shift])
-        await e.stretchReady()
-        if (standby !== sb) return false
         const markers = normalizeMarkers(detail.tempo_markers ?? defaultMarkers(), e.duration)
         const grid = buildGrid(markers, analysis, e.duration)
-        e.setMixer(sb.settings.mixer)
+        Object.assign(sb, { markers, grid })
+        configure(sb)
         e.setClicks(markerClicks(grid, markers, e.duration))
         e.prepareSound()
-        Object.assign(sb, { loaded: true, analysis, peaks: peaks ?? peaksOf(e), markers, grid, canShift })
+        await e.stretchReady()
+        if (standby !== sb) return false
+        Object.assign(sb, { loaded: true, analysis, peaks: peaks ?? peaksOf(e), canShift })
         setNext(sb, { status: "ready", progress: 1 })
         armHandoff()
         return true
@@ -575,7 +615,7 @@ export function setStandbySettings(key: string, settings: PlaybackSettings, scop
   if (!sb || sb.key !== key) return
   cancelHandoff()
   Object.assign(sb, { settings, scope, server })
-  configure(sb.engine, settings)
+  configure(sb)
   void sb.engine.stretchReady().then(() => standby === sb && armHandoff())
 }
 
@@ -594,13 +634,13 @@ export function armHandoff() {
   const follow = hooks.follow()
   const at = follow && follow.key === sb.key && endAt !== null && engine?.isPlaying ? endAt + follow.gap : null
   const entrance = hooks.entrance(sb.key)
-  const sig = at === null ? null : JSON.stringify([at, entrance, sb.settings.speed])
+  const sig = at === null ? null : JSON.stringify([at, entrance, sb.speeds])
   if (sig === handoffSig) return
   if (sb.engine.isPlaying) sb.engine.pause()
   handoffSig = sig
   sb.engine.seek(entrance.start)
   if (at === null) return
-  const clicks = entrance.countIn ? countInClicks(sb.grid, entrance.start, sb.settings.speed, entrance.countIn) : []
+  const clicks = entrance.countIn ? countInClicks(sb.grid, entrance.start, sectionAt(sb.speeds, entrance.start).speed, entrance.countIn) : []
   const lead = Math.max(0, ...clicks.map((c) => c.before))
   void sb.engine.play(clicks, at + lead)
 }
@@ -637,7 +677,7 @@ export async function takeStandby(key: string, opts: { autoplay: boolean; after?
   usePlayer.setState({
     songId: sb.detail.song.id, upNextKey: sb.key, next: null, detail: sb.detail, settingsScope: sb.scope, settingsServer: sb.server, status: "ready",
     loadProgress: 1, error: null, playing: scheduled, duration: sb.engine.duration, mixer: s.mixer, loop: null, pendingA: null, peaks: sb.peaks,
-    analysis: sb.analysis, speed: s.speed, semitones: s.semitones, keyEnabled: s.key_enabled, transposed: s.transposed, metronome: s.metronome,
+    analysis: sb.analysis, speed: sb.engine.currentSpeed, targetBpm: s.target_bpm, halfDoubleTime: s.half_double_time, speeds: sb.speeds, semitones: s.semitones, keyEnabled: s.key_enabled, transposed: s.transposed, metronome: s.metronome,
     clickSound: s.click_sound, canShift: sb.canShift, markers: sb.markers, grid: sb.grid, canUndo: false, canRedo: false,
   })
   // A scheduled engine reported its end before it was wired.

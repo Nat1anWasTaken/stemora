@@ -8,6 +8,9 @@ use crate::routes::songs::STEM_NAMES;
 
 pub const MIN_SPEED: f64 = 0.5;
 pub const MAX_SPEED: f64 = 1.5;
+/// Range of a set's target tempo (Fixed BPM).
+pub const MIN_TARGET_BPM: f64 = 40.0;
+pub const MAX_TARGET_BPM: f64 = 240.0;
 pub const MAX_SEMITONES: i64 = 12;
 /// Stems that follow a key change unless the set says otherwise: drums are unpitched.
 const DEFAULT_TRANSPOSED: [&str; 3] = ["vocals", "bass", "other"];
@@ -44,10 +47,16 @@ pub fn normalize(v: &Value) -> Value {
             .map_or(1.0, |x| (x.clamp(0.0, 1.0) * 1000.0).round() / 1000.0);
         volumes.insert(n.into(), json!(vol));
     }
+    let target_bpm = v
+        .get("target_bpm")
+        .and_then(Value::as_f64)
+        .filter(|x| x.is_finite())
+        .map(|x| (x.clamp(MIN_TARGET_BPM, MAX_TARGET_BPM) * 100.0).round() / 100.0);
+    // One or the other: with a target tempo the speed is worked out per song, so none is kept.
     let speed = v
         .get("speed")
         .and_then(Value::as_f64)
-        .filter(|x| x.is_finite())
+        .filter(|x| x.is_finite() && target_bpm.is_none())
         .map_or(1.0, |x| {
             (x.clamp(MIN_SPEED, MAX_SPEED) * 1000.0).round() / 1000.0
         });
@@ -71,6 +80,8 @@ pub fn normalize(v: &Value) -> Value {
             "soloed": stems(mixer.and_then(|m| m.get("soloed")), &[]),
         },
         "speed": speed,
+        "target_bpm": target_bpm,
+        "half_double_time": flag("half_double_time", true),
         "semitones": semitones,
         "key_enabled": flag("key_enabled", true),
         "transposed": stems(v.get("transposed"), &DEFAULT_TRANSPOSED),
@@ -87,12 +98,29 @@ mod tests {
     fn fills_defaults() {
         let s = normalize(&json!({}));
         assert_eq!(s["speed"], json!(1.0));
+        assert_eq!(s["target_bpm"], Value::Null);
+        assert_eq!(s["half_double_time"], json!(true));
         assert_eq!(s["semitones"], json!(0));
         assert_eq!(s["key_enabled"], json!(true));
         assert_eq!(s["transposed"], json!(["vocals", "bass", "other"]));
         assert_eq!(s["mixer"]["volumes"]["drums"], json!(1.0));
         assert_eq!(s["mixer"]["muted"], json!([]));
         assert_eq!(s["click_sound"], json!("classic"));
+    }
+
+    #[test]
+    fn a_target_tempo_replaces_the_speed() {
+        let s = normalize(&json!({"speed": 0.8, "target_bpm": 160.004, "half_double_time": false}));
+        assert_eq!(s["target_bpm"], json!(160.0));
+        assert_eq!(s["speed"], json!(1.0));
+        assert_eq!(s["half_double_time"], json!(false));
+        assert_eq!(
+            normalize(&json!({"target_bpm": 999}))["target_bpm"],
+            json!(240.0)
+        );
+        let s = normalize(&json!({"speed": 0.8, "target_bpm": "x"}));
+        assert_eq!(s["target_bpm"], Value::Null);
+        assert_eq!(s["speed"], json!(0.8));
     }
 
     #[test]

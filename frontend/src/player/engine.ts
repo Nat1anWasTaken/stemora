@@ -16,6 +16,10 @@
  * changes the speed and the pitch moves with it. The metronome never goes through it: it clicks on the song's beat
  * grid (`setClicks`), mapped onto the audio clock through the same offset, speed and loop as the stems.
  *
+ * The speed may differ along the song (a fixed BPM, see speed-plan.ts). A timer changes it in place as the song crosses
+ * into another section, exactly as turning the dial would: a late timer delays the new tempo, but stems, clicks and
+ * playhead stay together. (The stretcher drops earlier planned changes when given a new one, so they cannot be queued.)
+ *
  * Output latency (see output-latency.ts): everything is scheduled on the audio clock, and the output (Bluetooth most of
  * all) delays all of it alike, so stems and clicks stay together. Only what the engine reports as heard (`position`)
  * takes the delay off the clock, so the playhead and charts match the sound; restarts keep using the clock position
@@ -31,6 +35,7 @@ import { stemSemitones } from "@/player/transpose"
 import { clickSound, DEFAULT_CLICK_SOUND, type ClickSound } from "@/player/click-sounds"
 import { clicksBetween, type Click, type ClickVolume } from "@/player/clicks"
 import { defaultMixer, effectiveGain, loopedPosition, clampLoop, type LoopRegion, type MixerState } from "@/player/mixer"
+import { constantSpeed, secondsBetween, sectionAt, type SpeedPlan } from "@/player/speed-plan"
 import { heardDelay, reportedLatency } from "@/player/output-latency"
 
 export type StemSource = { name: StemName; url: string }
@@ -44,6 +49,9 @@ const CLICK_EVERY = 25
  * (Safari on iOS) are caught by the stall check in pumpClicks.
  */
 const CLICK_AHEAD_HIDDEN = 1.5
+
+/** How often to look whether the song has crossed into a section with another speed. */
+const FOLLOW_EVERY = 25
 
 /** `analyser` taps the stem after its gain (so mute, solo and volume show) for the visualizer. */
 type StemNode = { name: StemName; buffer: AudioBuffer; gain: GainNode; analyser: AnalyserNode; source: AudioBufferSourceNode | null }
@@ -78,7 +86,10 @@ export class StemEngine {
   private stretching = false // the stretch node, not the buffer sources, is the path playing
   private shifterModule: Promise<boolean> | null = null
   private canShift = false
+  /** The speeds along the song, and the one in force where it is now. */
+  private plan: SpeedPlan = constantSpeed(1)
   private speed = 1
+  private followTimer: ReturnType<typeof setInterval> | null = null
   private semitones = 0
   /** Stems that follow `semitones`; the rest keep their original key. */
   private transposed: readonly StemName[] = []
@@ -124,6 +135,7 @@ export class StemEngine {
   private timersStalled = false
   private onVisibility = () => {
     this.timersStalled = false
+    this.followPlan()
     this.rescheduleClicks()
   }
   duration = 0
@@ -135,6 +147,8 @@ export class StemEngine {
    * seek, speed, loop), and with null when it will not end by itself (paused, looping). Not called when it ends.
    */
   onEndChange: ((end: number | null) => void) | null = null
+  /** Called when the song moves (plays, seeks, loops) into a section with another speed. */
+  onSpeedChange: ((speed: number) => void) | null = null
 
   get isPlaying() {
     return this.playing
@@ -339,6 +353,7 @@ export class StemEngine {
     // Pausing stops at what is heard, so play resumes there (replaying what was still on its way to the speakers).
     this.offset = this.position
     this.playing = false
+    this.settleSpeed()
     this.stopSources()
     this.stopMetronome()
     this.reportEnd(null)
@@ -353,6 +368,7 @@ export class StemEngine {
     const pos = Math.min(Math.max(0, t), Math.max(0, this.duration - 0.01))
     if (!this.playing) {
       this.offset = pos
+      this.settleSpeed()
       return
     }
     const ctx = this.ctx!
@@ -401,6 +417,7 @@ export class StemEngine {
     } else this.loop = null
     if (!this.playing) {
       if (this.loop?.enabled && (this.offset < this.loop.a || this.offset >= this.loop.b)) this.offset = this.loop.a
+      this.settleSpeed()
       return
     }
     let pos = this.clockPosition
@@ -408,12 +425,40 @@ export class StemEngine {
     this.startSources(pos, this.ctx!.currentTime + 0.03)
   }
 
-  /** Playback speed (1 = original tempo); the pitch stays put once the stretcher is available. */
-  setSpeed(speed: number) {
-    if (speed === this.speed) return
+  /** Playback speeds along the song (1 = original tempo); the pitch stays put once the stretcher is available. */
+  setSpeeds(plan: SpeedPlan) {
+    if (JSON.stringify(plan) === JSON.stringify(this.plan)) return
     const previous = this.speed
-    this.speed = speed
+    const pos = this.clockPosition
+    this.plan = plan
+    this.changeSpeed(sectionAt(plan, pos).speed)
     this.update(previous)
+  }
+  /** The speed in force where the song is now. */
+  get currentSpeed() {
+    return this.speed
+  }
+  private changeSpeed(speed: number) {
+    if (speed === this.speed) return
+    this.speed = speed
+    this.onSpeedChange?.(speed)
+  }
+  /** The speed of the section `offset` is in, for starting there. */
+  private settleSpeed() {
+    this.changeSpeed(sectionAt(this.plan, this.offset).speed)
+  }
+  /** Takes on the speed of the section the song is in, if it has crossed into another. */
+  private followPlan() {
+    if (!this.playing || this.plan.length < 2) return
+    const previous = this.speed
+    const { speed } = sectionAt(this.plan, this.clockPosition)
+    if (speed === previous) return
+    this.changeSpeed(speed)
+    this.update(previous)
+  }
+  private armFollow() {
+    if (this.followTimer) clearInterval(this.followTimer)
+    this.followTimer = this.playing && this.plan.length > 1 ? setInterval(() => this.followPlan(), FOLLOW_EVERY) : null
   }
 
   /** Key change in semitones for the stems in `stems` (the others keep their key); needs the stretcher (see loadShifter). */
@@ -425,7 +470,8 @@ export class StemEngine {
   }
 
   private get wantsStretch() {
-    return this.speed !== 1 || (this.semitones !== 0 && this.transposed.length > 0)
+    // One path for the whole song: changing paths at a section would leave a gap in the sound.
+    return this.plan.some((s) => s.speed !== 1) || (this.semitones !== 0 && this.transposed.length > 0)
   }
   private get useStretch() {
     return this.stretches.length > 0 && this.wantsStretch
@@ -451,6 +497,7 @@ export class StemEngine {
     if (this.stretching) this.scheduleStretch()
     else for (const s of this.stems) s.source?.playbackRate.setValueAtTime(this.speed, when)
     this.armEnd()
+    this.armFollow()
     this.rescheduleClicks()
   }
 
@@ -521,6 +568,7 @@ export class StemEngine {
     this.activeLoop = looping ? { a: this.loop!.a, b: this.loop!.b } : null
     this.startedAt = when
     this.offset = offset
+    this.settleSpeed()
     // A restart (seek, loop, path change) shows its new position at once rather than the old sound still playing out.
     this.retimed = []
     if (this.stretching) this.scheduleStretch()
@@ -540,12 +588,15 @@ export class StemEngine {
       }
     }
     this.armEnd()
+    this.armFollow()
     this.rescheduleClicks()
     return when
   }
 
   private stopSources() {
     this.disarmEnd()
+    if (this.followTimer) clearInterval(this.followTimer)
+    this.followTimer = null
     for (const s of this.stems) {
       if (s.source) {
         try {
@@ -577,13 +628,14 @@ export class StemEngine {
       this.playing = false
       this.reportedEnd = null
       this.offset = 0
+      this.settleSpeed()
       this.stopSources()
       this.stopMetronome()
       this.onEnded?.()
     }
     clock.start()
     // Ends once the last of the song has been heard, not when it leaves the clock, so the playhead reaches the end.
-    const end = this.startedAt + Math.max(0, this.duration - this.offset) / this.speed
+    const end = this.startedAt + secondsBetween(this.plan, this.offset, this.duration)
     clock.stop(end + this.outputDelay)
     this.endClock = clock
     this.reportEnd(end)
@@ -674,6 +726,7 @@ export class StemEngine {
     this.onEnded = null
     this.onShiftUnavailable = null
     this.onEndChange = null
+    this.onSpeedChange = null
     // The context is shared with the next song's engine: disconnect this one's nodes instead of closing it.
     for (const n of this.stretches) n.disconnect()
     this.stretches = []

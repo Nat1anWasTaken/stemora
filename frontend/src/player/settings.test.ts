@@ -23,6 +23,14 @@ describe("playback settings", () => {
     expect(s.mixer.muted).toEqual(["bass"])
   })
 
+  it("keeps either a speed or a target tempo", () => {
+    const s = parseSettings({ speed: 0.8, target_bpm: 999, half_double_time: false })
+    expect(s).toMatchObject({ speed: 1, target_bpm: 240, half_double_time: false })
+    expect(parseSettings({ speed: 0.8 })).toMatchObject({ speed: 0.8, target_bpm: null, half_double_time: true })
+    expect(sameSettings(s, { ...s, target_bpm: 160 })).toBe(false)
+    expect(sameSettings(s, { ...s, half_double_time: true })).toBe(false)
+  })
+
   it("ignores the server's rounding when comparing", () => {
     const a = { ...defaultSettings(), speed: 0.9123 }
     const b = { ...defaultSettings(), speed: 0.912 }

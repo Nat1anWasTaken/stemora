@@ -1,8 +1,10 @@
 import { useState, type ReactElement } from "react"
+import { PanelSetting } from "@/components/app/panel-parts"
 import { ResponsivePanel } from "@/components/app/responsive-panel"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { usePlayer } from "@/player/store"
+import { describeSection, TARGET_BPM } from "@/player/speed-plan"
+import { getPosition, usePlayer } from "@/player/store"
 import { speedFor, tempoMarking, tempoRange, tempoUnit, tempoValue } from "@/player/tempo"
 import { AutoClickNote, ClickPatternGrid } from "@/player/ui/metronome/click-pattern"
 import { MarkerNavigator } from "@/player/ui/metronome/marker-navigator"
@@ -13,6 +15,9 @@ import { TickDial } from "@/player/ui/tick-dial"
 import { usePlayheadTempo } from "@/player/ui/use-playhead-tempo"
 
 type Tab = "click" | "speed"
+
+/** Where Fixed BPM starts in a song without a tempo of its own. */
+const DEFAULT_TARGET = 120
 
 /** The click pattern of the marker under the playhead (or the note for an auto marker), and the sound. */
 function ClickTab({ index }: { index: number }) {
@@ -26,29 +31,50 @@ function ClickTab({ index }: { index: number }) {
 }
 
 /**
- * The speed dial. The song has one playback speed, so it is a single multiplier for every section; it reads in BPM
- * of the section under the playhead (the navigator's marker).
+ * The speed dial. A song normally has one speed, a single multiplier for every section, and the dial reads in BPM of
+ * the section under the playhead (the navigator's marker). With Fixed BPM on it sets the tempo every section is brought
+ * to instead (docs/playback.md). Switching either way keeps the speed heard here.
  */
 function SpeedTab() {
   const speed = usePlayer((s) => s.speed)
+  const target = usePlayer((s) => s.targetBpm)
+  const halfDouble = usePlayer((s) => s.halfDoubleTime)
+  const speeds = usePlayer((s) => s.speeds)
   const playhead = usePlayheadTempo().bpm
-  const { setSpeed } = usePlayer.getState()
+  const { setSpeed, setTargetBpm, setHalfDoubleTime } = usePlayer.getState()
+  const fixed = target !== null
   const baseBpm = playhead ? Math.round(playhead) : null
-  const { min, max } = tempoRange(baseBpm)
-  const value = tempoValue(speed, baseBpm)
+  const heard = tempoValue(speed, baseBpm)
+  const note = fixed ? describeSection(speeds, getPosition(), target) : null
+  const value = fixed ? Math.round(target) : heard
+  const inBpm = fixed || baseBpm !== null
+  const { min, max } = fixed ? TARGET_BPM : tempoRange(baseBpm)
   return (
     <>
-      <p className="text-center text-sm text-muted-foreground">{baseBpm ? tempoMarking(value) : "Speed"}</p>
+      <p className="text-center text-sm text-muted-foreground">{inBpm ? tempoMarking(value) : "Speed"}</p>
       <TickDial
-        label={baseBpm ? "Tempo" : "Speed"}
+        key={fixed ? "fixed" : "speed"}
+        label={inBpm ? "Tempo" : "Speed"}
         min={min}
         max={max}
         value={value}
         original={Math.round(tempoUnit(baseBpm))}
-        onChange={(v) => setSpeed(speedFor(v, baseBpm))}
-        display={baseBpm ? value : `${value}%`}
-        valueText={baseBpm ? `${value} BPM` : `${value} percent`}
+        onReset={fixed ? () => setSpeed(1) : undefined}
+        onChange={(v) => (fixed ? setTargetBpm(v) : setSpeed(speedFor(v, baseBpm)))}
+        display={inBpm ? value : `${value}%`}
+        valueText={inBpm ? `${value} BPM` : `${value} percent`}
       />
+      <PanelSetting label="Fixed BPM">
+        <Switch aria-label="Fixed BPM" checked={fixed} onCheckedChange={(on) => setTargetBpm(on ? (baseBpm ? heard : DEFAULT_TARGET) : null)} />
+      </PanelSetting>
+      {fixed && (
+        <>
+          <PanelSetting label="Allow half / double time">
+            <Switch aria-label="Allow half / double time" checked={halfDouble} onCheckedChange={setHalfDoubleTime} />
+          </PanelSetting>
+          {note && <p className="text-center text-sm text-muted-foreground" aria-live="polite">{note}</p>}
+        </>
+      )}
       <ShiftUnavailable />
     </>
   )

@@ -2,6 +2,7 @@ import type { PlaybackSettings } from "@/lib/api"
 import { CLICK_SOUNDS, DEFAULT_CLICK_SOUND, loadClickSound } from "@/player/click-sounds"
 import { defaultMixer } from "@/player/mixer"
 import { parseMixer } from "@/player/mixerStorage"
+import { clampTarget } from "@/player/speed-plan"
 import { MAX_SEMITONES, MAX_SPEED, MIN_SPEED } from "@/player/tempo"
 import { DEFAULT_TRANSPOSED, loadTransposed, parseTransposed } from "@/player/transpose"
 
@@ -14,7 +15,7 @@ import { DEFAULT_TRANSPOSED, loadTransposed, parseTransposed } from "@/player/tr
 export type { PlaybackSettings }
 
 export function defaultSettings(): PlaybackSettings {
-  return { mixer: defaultMixer(), speed: 1, semitones: 0, key_enabled: true, transposed: [...DEFAULT_TRANSPOSED], metronome: false, click_sound: DEFAULT_CLICK_SOUND }
+  return { mixer: defaultMixer(), speed: 1, target_bpm: null, half_double_time: true, semitones: 0, key_enabled: true, transposed: [...DEFAULT_TRANSPOSED], metronome: false, click_sound: DEFAULT_CLICK_SOUND }
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null)
@@ -26,11 +27,15 @@ export function parseSettings(raw: unknown): PlaybackSettings {
   if (!raw || typeof raw !== "object") return d
   const r = raw as Record<string, unknown>
   const speed = num(r.speed)
+  const target = num(r.target_bpm)
   const semitones = num(r.semitones)
   const click = typeof r.click_sound === "string" && CLICK_SOUNDS.some((s) => s.id === r.click_sound) ? r.click_sound : d.click_sound
   return {
     mixer: parseMixer(r.mixer),
-    speed: speed === null ? 1 : Math.min(MAX_SPEED, Math.max(MIN_SPEED, speed)),
+    // One or the other: a set with a target tempo has no speed of its own.
+    speed: speed === null || target !== null ? 1 : Math.min(MAX_SPEED, Math.max(MIN_SPEED, speed)),
+    target_bpm: target === null ? null : clampTarget(target),
+    half_double_time: bool(r.half_double_time, true),
     semitones: semitones === null ? 0 : Math.min(MAX_SEMITONES, Math.max(-MAX_SEMITONES, Math.round(semitones))),
     key_enabled: bool(r.key_enabled, true),
     transposed: Array.isArray(r.transposed) ? parseTransposed(r.transposed) : d.transposed,
@@ -48,6 +53,8 @@ export function sameSettings(a: PlaybackSettings, b: PlaybackSettings): boolean 
     list(a.mixer.muted, b.mixer.muted) &&
     list(a.mixer.soloed, b.mixer.soloed) &&
     r(a.speed) === r(b.speed) &&
+    r(a.target_bpm ?? 0) === r(b.target_bpm ?? 0) &&
+    a.half_double_time === b.half_double_time &&
     a.semitones === b.semitones &&
     a.key_enabled === b.key_enabled &&
     list(a.transposed, b.transposed) &&
