@@ -122,6 +122,7 @@ export function StagePage() {
   const semitones = usePlayer((s) => heardSemitones(s.semitones, s.keyEnabled))
   const key = usePlayer((s) => s.analysis?.key ?? null)
   const speed = usePlayer((s) => s.speed)
+  const fixedBpm = usePlayer((s) => s.targetBpm !== null)
   const metronome = usePlayer((s) => s.metronome)
   const tempo = usePlayheadTempo()
   const { source } = useEffectiveSource()
@@ -259,7 +260,7 @@ export function StagePage() {
               trigger={<Button variant="toggle" size="lg" aria-pressed={countInBars > 0 || d.setlist.transition === "continue"} aria-label={`Setlist settings: ${countInBars > 0 ? `${countInBars}-bar count-in` : "no count-in"}, ${formatSeconds(gapOf(d.setlist))} gap`} disabled={locked}><SlidersHorizontal />Count-in &amp; gap</Button>}
             />
           )}
-          <MetronomePanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Metronome and tempo" aria-pressed={metronome || speed !== 1} disabled={locked}><Metronome /></Button>} />
+          <MetronomePanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Metronome and tempo" aria-pressed={metronome || fixedBpm || speed !== 1} disabled={locked}><Metronome /></Button>} />
           <KeyPanel trigger={<Button variant="toggle" size="icon-lg" aria-label="Key" aria-pressed={semitones !== 0} disabled={locked}><Hash /></Button>} />
         </div>
       </footer>

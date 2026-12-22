@@ -17,6 +17,8 @@ type TickDialProps = {
   valueText: string
   /** Value the "Reset to original" button returns to. */
   original: number
+  /** What that button does instead, when the original is not a value of the dial. */
+  onReset?: () => void
   disabled?: boolean
 }
 
@@ -24,7 +26,7 @@ type TickDialProps = {
  * Swipeable tick dial: one tick per step on a native scroll-snap strip (momentum on touch), a fixed centre line, -/+
  * buttons and a reset. Emits while scrolling; external changes scroll the strip to match.
  */
-export function TickDial({ label, min, max, value, onChange, display, valueText, original, disabled }: TickDialProps) {
+export function TickDial({ label, min, max, value, onChange, display, valueText, original, onReset, disabled }: TickDialProps) {
   const strip = useRef<HTMLDivElement>(null)
   const emitted = useRef(value)
   const mounted = useRef(false)
@@ -97,7 +99,7 @@ export function TickDial({ label, min, max, value, onChange, display, valueText,
         </div>
         <Button variant="ghost" size="icon-lg" aria-label={`Raise ${label}`} disabled={disabled || value >= max} onClick={() => set(value + 1)}><Plus /></Button>
       </div>
-      <Button variant="ghost" size="sm" disabled={disabled || value === original} onClick={() => set(original)}>Reset to original</Button>
+      <Button variant="ghost" size="sm" disabled={disabled || (!onReset && value === original)} onClick={onReset ?? (() => set(original))}>Reset to original</Button>
     </div>
   )
 }

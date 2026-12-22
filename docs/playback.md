@@ -10,9 +10,9 @@ built yet.
 - **Setlist**: a saved, named, ordered list of songs, for listening or for the stage.
 
 ## Settings
-A *settings set* holds the playback preferences: the mixer (volume, mute, solo per stem), speed (a multiplier), key
+A *settings set* holds the playback preferences: the mixer (volume, mute, solo per stem), speed (a multiplier, or a fixed BPM), key
 (semitones relative to the original, plus the key switch), which stems follow the key, the metronome click on/off and
-the click sound. Speed and key are relative so a set can apply to any song.
+the click sound. Speed and key are relative, and a fixed BPM is worked out per song, so a set can apply to any song.
 
 What belongs to the song itself is never part of a set: the tempo map, its click patterns, drum line breaks and the
 analysis. They always come from the song.
@@ -45,6 +45,24 @@ in it (added with Play next) uses its song settings while the switch is on Setli
   "stems that follow the key" and click sound, then saved, and the old mixer key is removed.
 - **Conflicts**: last write wins. It is one user's data; two devices editing one song at the same moment is rare.
 
+### Fixed BPM
+A set can hold a target tempo (`target_bpm`) instead of a speed: "play everything at 160". Only the target is stored; the
+speeds are worked out when a song plays (`frontend/src/player/speed-plan.ts`), so they never count as a change to save.
+It works the same in every source, and copying a set copies the target.
+
+The song is cut into sections of steady tempo, and each gets the speed `target / its BPM`. A manual tempo marker is a
+section of its own; detected beats are cut at a bar line only where the tempo changes by more than 4 % for four bars, so
+the detector's wobble and a band's small pushes are left alone. A section without a tempo keeps the speed around it, and
+a song without any plays at its original speed.
+
+Speeds stay within 0.5-1.5. A target outside that aims for half or double time, where the beats still line up (100 BPM at
+a target of 160 plays at 80), with one choice for the whole song when it fits every section. With "Allow half / double
+time" off it stops at the limit instead (150). The panel says so whenever the target is not what is heard.
+
+The engine changes speed in place as the song crosses into a section, driven by a timer: a late one delays the new tempo
+but never moves stems, clicks and playhead apart. Where the page is frozen in the background (iOS) the change waits until
+the page runs again. The song's end, which the next song is scheduled from, adds up the sections' lengths at their speeds.
+
 ## UI placement
 Same kind of thing, same component; one home per control; settings are edited in the player, never on a separate page.
 
@@ -53,6 +71,7 @@ Same kind of thing, same component; one home per control; settings are edited in
 | Processing | main nav (was Queue); `/queue` redirects to `/processing` | count badge |
 | Setlists | `Songs \| Setlists` pill tabs at the top of the Library | `pill` tabs, like Chords \| Drums |
 | Settings source | chip on the player header's subtitle line, opening an `ActionMenu` radio group plus the copy actions | single choice |
+| Fixed BPM, half / double time | under the dial in the metronome panel's Speed tab; the dial then sets the target | `PanelSetting` switches |
 | Up Next | player header button left of More, with a count badge, opening a `ResponsivePanel` | panel of controls |
 | Play next, Add to Up Next, Add to setlist… | song `ActionMenu` in the Library; Add to setlist… also in the player's More menu | song actions |
 | Add to Up Next gesture | swipe a Library song right (left is Delete) | `use-swipe-action` |

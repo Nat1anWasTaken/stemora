@@ -6,13 +6,15 @@ import { NumberStepper } from "@/components/app/number-stepper"
 import { PanelSetting } from "@/components/app/panel-parts"
 import { ResponsiveDialog, ResponsivePanel } from "@/components/app/responsive-panel"
 import { Button } from "@/components/ui/button"
-import { api, type CountIn, type Setlist, type SetlistDetail, type SetlistEntry, type SettingsSource, type Transition } from "@/lib/api"
+import { api, type CountIn, type PlaybackSettings, type Setlist, type SetlistDetail, type SetlistEntry, type SettingsSource, type Transition } from "@/lib/api"
 import { formatClock } from "@/lib/format"
 import { keys, useSetlistActions } from "@/lib/queries"
 import { fetchAnalysis } from "@/player/analysis"
 import {
   COUNT_IN_BPM, countInPlan, DEFAULT_GAP, describeCountIn, formatSeconds, MAX_COUNT_IN_BARS, MAX_COUNT_IN_BEATS, MAX_GAP, startOptions,
 } from "@/player/count-in"
+import { parseSettings } from "@/player/settings"
+import { planFor, sectionAt } from "@/player/speed-plan"
 import { buildGrid, defaultMarkers, normalizeMarkers } from "@/player/tempo-map"
 import { offlineDetail } from "@/player/offline"
 import { SOURCE_LABEL } from "@/player/ui/settings-source"
@@ -79,11 +81,10 @@ export function SetlistSettingsPanel({ d, trigger }: { d: SetlistDetail; trigger
   )
 }
 
-/** The playback speed an entry is heard at, as far as the setlist knows (its own settings, else the song's). */
-function entrySpeed(l: Setlist, e: SetlistEntry, songSpeed: number | undefined) {
-  if (l.settings_source === "setlist") return e.settings?.speed ?? songSpeed ?? 1
-  if (l.settings_source === "song") return songSpeed ?? 1
-  return 1
+/** The settings an entry is heard with, from the setlist's source (an entry without its own uses the song's). */
+function entrySettings(l: Setlist, e: SetlistEntry, song: PlaybackSettings | null | undefined, listening: PlaybackSettings | null | undefined) {
+  if (l.settings_source === "listening") return parseSettings(listening)
+  return parseSettings((l.settings_source === "setlist" ? e.settings : null) ?? song)
 }
 
 /** "Count-in 2 bars · from 0:32", for the entry's line; empty when it has neither. */
@@ -118,6 +119,7 @@ export function EntranceDialog({ d, e, open, onOpenChange, onSave }: {
   })
   const analysisUrl = song.data?.analysis_url ?? null
   const analysis = useQuery({ queryKey: ["analysis", e.song.id, analysisUrl], queryFn: () => fetchAnalysis(analysisUrl!), enabled: open && !!analysisUrl, staleTime: Infinity })
+  const listening = useQuery({ queryKey: keys.listening, queryFn: api.listeningSettings, enabled: open && d.setlist.settings_source === "listening", staleTime: Infinity })
   const reset = (o: boolean) => {
     if (o) setDraft({ count_in: e.count_in, start_s: e.start_s })
     onOpenChange(o)
@@ -127,7 +129,7 @@ export function EntranceDialog({ d, e, open, onOpenChange, onSave }: {
   const markers = normalizeMarkers(song.data?.tempo_markers ?? defaultMarkers(), duration)
   const grid = buildGrid(markers, analysis.data ?? null, Number.isFinite(duration) ? duration : 0)
   const options = startOptions(markers, grid, analysis.data?.sections ?? [], formatClock)
-  const speed = entrySpeed(d.setlist, e, song.data?.settings?.speed)
+  const speed = sectionAt(planFor(entrySettings(d.setlist, e, song.data?.settings, listening.data?.settings), markers, grid), draft.start_s).speed
   const setlistBars = countInBarsOf(d.setlist)
   const ci = draft.count_in
   const barCount = ci.bars ?? setlistBars

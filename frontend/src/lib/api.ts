@@ -107,6 +107,10 @@ export type SongDetail = {
 export type PlaybackSettings = {
   mixer: { volumes: Record<StemName, number>; muted: StemName[]; soloed: StemName[] }
   speed: number
+  /** Fixed BPM: every tempo section is brought to this tempo and `speed` is 1; null = play at `speed`. */
+  target_bpm: number | null
+  /** With a target out of the speed range, aim for half or double of it instead of stopping at the limit. */
+  half_double_time: boolean
   semitones: number
   key_enabled: boolean
   transposed: StemName[]
