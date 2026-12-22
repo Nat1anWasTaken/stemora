@@ -105,7 +105,8 @@ silent keep-alive element keeps running between songs, so the next one can start
 made ready to play (stretchers built for its speed and key, its beat grid worked out) in an engine of its own
 (`store.ts`, `prepareStandby`), from the offline copy when there is one. A failed load is tried again after 2, 8 and
 30 s, then only with Retry. Showing it is instant: pressing Next, a *stop* transition and a song ending all swap it in
-without touching the network. Reordering Up Next or changing the settings source updates or replaces it. Two songs
+without touching the network. Reordering Up Next or changing the settings source updates or replaces it. While both
+songs play from the same set (Listening settings), every change to it reaches the loaded song too. Two songs
 are decoded at once while this runs, which costs memory (roughly 85 MB per stem for four minutes at 44.1 kHz).
 
 **Exact gaps.** When a song plays on into the next, the next one is scheduled on the audio clock while the current one

@@ -3,7 +3,7 @@ import type { PlaybackSettings, SongDetail, StemName } from "@/lib/api"
 import { runningAudioContext, StemEngine } from "@/player/engine"
 import { startKeepAlive, stopKeepAlive } from "@/player/keepAlive"
 import { applyPreset, clampLoop, defaultMixer, toggleIn, type LoopRegion, type MixerState, type Preset } from "@/player/mixer"
-import { initialSettings, type SettingsScope } from "@/player/settings"
+import { initialSettings, sameSettings, scopeKey, type SettingsScope } from "@/player/settings"
 import { localSources } from "@/player/offline"
 import type { CountInClick } from "@/player/engine"
 import { countInClicks, type CountInSpec } from "@/player/count-in"
@@ -618,6 +618,24 @@ export function setStandbySettings(key: string, settings: PlaybackSettings, scop
   configure(sb)
   void sb.engine.stretchReady().then(() => standby === sb && armHandoff())
 }
+
+/**
+ * Keeps the next song on the set it shares with the current one (listening settings, or the same song twice) as that
+ * set is edited. Left as it was loaded, it would bring the old values back, and save them, when it is shown.
+ */
+function followSharedSettings(st: PlayerState) {
+  const sb = standby
+  if (!sb || !st.settingsScope || scopeKey(st.settingsScope) !== scopeKey(sb.scope)) return
+  const settings = settingsOf(st)
+  if (sameSettings(settings, sb.settings)) return
+  // The engine changes key, speed and mixer in place, keeping a scheduled start; count-in clicks keep their old sound.
+  if (settings.click_sound !== sb.settings.click_sound) cancelHandoff()
+  sb.settings = settings
+  configure(sb)
+  // Schedules it again if its speeds changed (its count-in follows them).
+  armHandoff()
+}
+usePlayer.subscribe(followSharedSettings)
 
 function cancelHandoff() {
   if (standby?.engine.isPlaying) standby.engine.pause()
