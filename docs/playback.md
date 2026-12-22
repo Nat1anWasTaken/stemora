@@ -56,8 +56,9 @@ the detector's wobble and a band's small pushes are left alone. A section withou
 a song without any plays at its original speed.
 
 Speeds stay within 0.5-1.5. A target outside that aims for half or double time, where the beats still line up (100 BPM at
-a target of 160 plays at 80), with one choice for the whole song when it fits every section. With "Allow half / double
-time" off it stops at the limit instead (150). The panel says so whenever the target is not what is heard.
+a target of 160 plays at 80). Each section is decided by itself, so every section that can reach the target does, even
+next to one in half time. With "Allow half / double time" off it stops at the limit instead (150). The panel says so
+whenever the target is not what is heard.
 
 The engine changes speed in place as the song crosses into a section, driven by a timer: a late one delays the new tempo
 but never moves stems, clicks and playhead apart. Where the page is frozen in the background (iOS) the change waits until
