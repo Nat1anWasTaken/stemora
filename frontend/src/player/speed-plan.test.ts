@@ -55,9 +55,9 @@ describe("fixed BPM", () => {
     expect(speeds([100], 160, false)).toEqual([1.5])
     expect(speeds([200], 60, false)).toEqual([0.5])
   })
-  it("uses one choice for the whole song when it fits every section", () => {
-    expect(speeds([110, 104], 160)).toEqual([80 / 110, 80 / 104])
-    // None fits all of these, so each section takes its own.
+  it("decides each section by itself, so those that can reach the target do", () => {
+    expect(speeds([120, 90], 160)).toEqual([160 / 120, 80 / 90])
+    expect(speeds([120, 90], 160, false)).toEqual([160 / 120, 1.5])
     expect(speeds([60, 200], 120)).toEqual([1, 0.6])
   })
   it("always stays within the speed range", () => {

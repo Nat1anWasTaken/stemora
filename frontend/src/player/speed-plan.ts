@@ -89,20 +89,18 @@ const inRange = (speed: number) => speed >= MIN_SPEED - 1e-9 && speed <= MAX_SPE
 const OCTAVES = [0, -1, 1, -2, 2, -3, 3, -4, 4]
 
 /**
- * The speeds that bring every section to `target`. Where that is outside the speed range, `halfDouble` aims for half or
- * double the target instead (the beats still line up), the same for the whole song when one choice fits every section, so
- * similar sections are not sped up and slowed down in turn; without it the speed stops at the limit. A section without a
- * tempo keeps the speed around it, and a song without any plays as it is.
+ * The speeds that bring every section to `target`. A section that would need a speed out of range aims for half or
+ * double the target instead with `halfDouble` (the beats still line up), and otherwise stops at the limit. Each section is
+ * decided by itself, so every one that can reach the target does. A section without a tempo keeps the speed around it,
+ * and a song without any plays as it is.
  */
 export function targetPlan(sections: TempoSection[], target: number, halfDouble: boolean): SpeedPlan {
   const fits = (bpm: number, k: number) => inRange((target * 2 ** k) / bpm)
-  const known = sections.flatMap((s) => (s.bpm === null ? [] : [s.bpm]))
-  const shared = OCTAVES.find((k) => known.every((bpm) => fits(bpm, k)))
   let last: SpeedSection | null = null
   const plan = sections.map((s): SpeedSection | null => {
     if (s.bpm === null) return last && { ...last, start: s.start, bpm: null }
     const bpm = s.bpm
-    const octave = halfDouble ? (shared ?? OCTAVES.find((k) => fits(bpm, k)) ?? 0) : 0
+    const octave = halfDouble ? (OCTAVES.find((k) => fits(bpm, k)) ?? 0) : 0
     const goal = target * 2 ** octave
     // The same whole BPM as the original is the original, as on the dial, so it plays untouched.
     const speed = Math.round(goal) === Math.round(bpm) ? 1 : Math.min(MAX_SPEED, Math.max(MIN_SPEED, goal / bpm))
