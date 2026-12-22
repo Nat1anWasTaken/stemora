@@ -1,5 +1,5 @@
 import type { ReactElement } from "react"
-import { ArrowDown, ArrowUp, AudioLines, ListX, MoreHorizontal, Play, SkipBack, SkipForward, X } from "lucide-react"
+import { ArrowDown, ArrowUp, AudioLines, ListChecks, ListX, MoreHorizontal, Play, SkipBack, SkipForward, X } from "lucide-react"
 import { ActionMenu } from "@/components/app/action-menu"
 import { PanelHeadline } from "@/components/app/panel-parts"
 import { ResponsivePanel } from "@/components/app/responsive-panel"
@@ -54,7 +54,10 @@ export function UpNextPanel({ trigger }: { trigger: ReactElement }) {
         </ol>
       )}
       {items.length > 1 && (
-        <Button variant="secondary" onClick={upNext.clear}><ListX />{setlist ? "Clear and leave the setlist" : "Clear Up Next"}</Button>
+        <>
+          <Button variant="secondary" disabled={index <= 0} onClick={upNext.removePlayed}><ListChecks />Remove played songs</Button>
+          <Button variant="secondary" onClick={upNext.clear}><ListX />{setlist ? "Clear and leave the setlist" : "Clear Up Next"}</Button>
+        </>
       )}
     </ResponsivePanel>
   )

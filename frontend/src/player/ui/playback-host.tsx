@@ -60,6 +60,7 @@ function usePlaybackCommands() {
     return [
       { id: "upnext.next", title: "Next song", group: "Up next", keywords: ["skip", "queue", "track"], enabled: () => loaded() && upNext.hasNext(), run: upNext.next },
       { id: "upnext.previous", title: "Previous song", group: "Up next", keywords: ["back", "queue", "track"], enabled: loaded, run: upNext.previous },
+      { id: "upnext.remove-played", title: "Remove played songs from Up Next", group: "Up next", keywords: ["queue", "clear"], enabled: () => useUpNext.getState().index > 0, run: upNext.removePlayed },
       { id: "upnext.clear", title: "Clear Up Next", group: "Up next", keywords: ["queue"], enabled: () => useUpNext.getState().items.length > 1, run: upNext.clear },
       ...sources.map((v) => ({
         id: `settings.source.${v}`,

@@ -74,6 +74,7 @@ Same kind of thing, same component; one home per control; settings are edited in
 | Settings source | chip on the player header's subtitle line, opening an `ActionMenu` radio group plus the copy actions | single choice |
 | Fixed BPM, half / double time | under the dial in the metronome panel's Speed tab; the dial then sets the target | `PanelSetting` switches |
 | Up Next | player header button left of More, with a count badge, opening a `ResponsivePanel` | panel of controls |
+| Remove played songs (all before the current one) | Up Next panel, command palette | button, `useCommands` |
 | Play next, Add to Up Next, Add to setlist… | song `ActionMenu` in the Library; Add to setlist… also in the player's More menu | song actions |
 | Add to Up Next gesture | swipe a Library song right (left is Delete) | `use-swipe-action` |
 | Next / previous song | mini player, Up Next panel, lock screen, command palette | Media Session, `useCommands` |

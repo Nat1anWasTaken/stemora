@@ -65,6 +65,11 @@ export function removeItem(l: UpNextList, key: string): UpNextList {
   return { items: l.items.filter((x) => x.key !== key), index: i < l.index ? l.index - 1 : l.index }
 }
 
+/** Drops everything before the current song. */
+export function removePlayed(l: UpNextList): UpNextList {
+  return l.index <= 0 ? l : { items: l.items.slice(l.index), index: 0 }
+}
+
 /** Moves an item one place up (-1) or down (+1), keeping track of the current one. */
 export function moveItem(l: UpNextList, key: string, by: -1 | 1): UpNextList {
   const i = l.items.findIndex((x) => x.key === key)
@@ -214,9 +219,14 @@ export async function playAt(index: number, autoplay: boolean, after?: number) {
   if (!item) return
   const token = ++loading
   // The index moves only as the next song is shown: moving it first would unschedule its start.
-  const shown = await takeStandby(item.key, { autoplay, after, wanted: () => token === loading, onShown: () => useUpNext.setState({ index }) })
-  if (shown || token !== loading) return
-  useUpNext.setState({ index })
+  // The list may have changed while it loaded, so the item is looked up again.
+  const makeCurrent = () => {
+    const now = useUpNext.getState().items.findIndex((x) => x.key === item.key)
+    if (now >= 0) useUpNext.setState({ index: now })
+    return now >= 0
+  }
+  const shown = await takeStandby(item.key, { autoplay, after, wanted: () => token === loading, onShown: makeCurrent })
+  if (shown || token !== loading || !makeCurrent()) return
   try {
     const detail = await songDetail(item.songId)
     if (token !== loading) return
@@ -278,6 +288,10 @@ export const upNext = {
   },
   remove(key: string) {
     useUpNext.setState(removeItem(useUpNext.getState(), key))
+  },
+  /** Removes the songs before the current one; the setlist being played goes on. */
+  removePlayed() {
+    useUpNext.setState(removePlayed(useUpNext.getState()))
   },
   move(key: string, by: -1 | 1) {
     useUpNext.setState(moveItem(useUpNext.getState(), key, by))
