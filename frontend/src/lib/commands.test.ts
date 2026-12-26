@@ -74,6 +74,18 @@ describe("ownedByTarget", () => {
   })
 })
 
+describe("ownedByTarget on a range input", () => {
+  // Matches whole selectors, so `input:not([type='range'])` is told apart from `input[type='range']`.
+  const range = { closest: (sel: string) => (sel.split(", ").includes("input[type='range']") || sel.split(", ").includes("input") ? {} : null) } as unknown as Element
+
+  it("keeps the navigation keys but leaves Space and letters to commands", () => {
+    expect(ownedByTarget(range, "ArrowLeft")).toBe(true)
+    expect(ownedByTarget(range, "Home")).toBe(true)
+    expect(ownedByTarget(range, "Space")).toBe(false)
+    expect(ownedByTarget(range, "M")).toBe(false)
+  })
+})
+
 describe("CommandRegistry", () => {
   it("runs the command bound to the pressed chord and swallows the key", () => {
     const r = new CommandRegistry()

@@ -7,28 +7,38 @@ import { heardSemitones } from "@/player/transpose"
 import { MetronomePanel } from "@/player/ui/metronome/metronome-panel"
 import { KeyPanel } from "@/player/ui/practice-sheets"
 import { usePosition } from "@/player/ui/use-position"
-import { useState } from "react"
+import { useState, type KeyboardEvent } from "react"
 
 export function SeekBar() {
   const duration = usePlayer((s) => s.duration)
   const ready = usePlayer((s) => s.status === "ready")
-  const { seek } = usePlayer.getState()
+  const { seek, skip } = usePlayer.getState()
   const [drag, setDrag] = useState<number | null>(null)
-  const pos = usePosition(drag === null)
+  const pos = usePosition()
   const shown = drag ?? pos
+  // The slider's 0.01 s step suits the mouse only: its keys move as far as the player's own arrow shortcuts.
+  const onKeyDownCapture = (e: KeyboardEvent) => {
+    if (!ready || e.ctrlKey || e.metaKey || e.altKey) return
+    const forward = ["ArrowRight", "ArrowUp", "PageUp"].includes(e.key)
+    if (!forward && !["ArrowLeft", "ArrowDown", "PageDown"].includes(e.key)) return
+    e.preventDefault()
+    skip((forward ? 1 : -1) * (e.shiftKey || e.key.startsWith("Page") ? 30 : 10))
+  }
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex flex-col gap-0.5" onKeyDownCapture={onKeyDownCapture}>
       <Slider
         aria-label="Seek"
         min={0}
         max={Math.max(duration, 0.01)}
         step={0.01}
         disabled={!ready}
+        formatHint={formatClock}
         value={Math.min(shown, duration)}
         onValueChange={(v) => setDrag(Array.isArray(v) ? v[0] : v)}
         onValueCommitted={(v) => {
           seek(Array.isArray(v) ? v[0] : v)
-          setDrag(null)
+          // `pos` catches up with the seek on the next frame; hold the dropped value until then, or the thumb flashes back.
+          requestAnimationFrame(() => setDrag(null))
         }}
       />
       <div className="flex justify-between px-0.5 text-sm text-muted-foreground tabular-nums">

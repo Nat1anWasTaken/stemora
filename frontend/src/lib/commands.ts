@@ -117,13 +117,14 @@ const isEnabled = (c: Command) => {
   }
 }
 
-const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])"
+/** Fields that take text. A range input (what a Slider focuses, also after a mouse press) is not one: it only needs its navigation keys. */
+const EDITABLE = "input:not([type='range']), textarea, select, [contenteditable]:not([contenteditable='false'])"
 /** Open overlays own the keyboard while focus is in them (they move focus inside when they open). */
 const OVERLAY = ["dialog", "alertdialog", "menu", "listbox"].map((r) => `[role='${r}']:not([data-closed])`).join(", ")
 /** Space and Enter activate these. */
 const ACTIVATES = "button, a[href], summary, [role='button'], [role='switch'], [role='checkbox'], [role='radio'], [role='tab'], [role='menuitem'], [role='option'], [role='slider']"
 /** Arrows, Home and End move inside these. */
-const NAVIGATES = "[role='slider'], [role='tablist'], [role='radiogroup'], [role='spinbutton'], [role='listbox'], [role='menu'], [role='grid']"
+const NAVIGATES = "input[type='range'], [role='slider'], [role='tablist'], [role='radiogroup'], [role='spinbutton'], [role='listbox'], [role='menu'], [role='grid']"
 const NAV_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"])
 
 /** Whether the focused element already gives this chord a meaning of its own, so a command must not take it. */
